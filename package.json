@@ -2,7 +2,7 @@
   "name": "starbit-terminal",
   "displayName": "StarBitTerminal",
   "description": "A cozy, Nintendo-inspired terminal panel for VS Code with slot tabs, splits, two themes — plus a Claude Code panel where permission prompts and questions are real gel keys.",
-  "version": "1.1.10",
+  "version": "1.2.1",
   "publisher": "local",
   "author": "Brandon Reuss",
   "license": "MIT",
@@ -155,7 +155,46 @@
         "starbit.claude.sidePanels": {
           "type": "boolean",
           "default": true,
-          "description": "Use the space beside the Claude transcript for side rails: a terminal on the right (in the workspace folder, whenever the panel has room for it) and, when the panel is wide (e.g. maximized), a session-stats rail on the left."
+          "description": "Use the space beside the Claude transcript for side rails: a terminal on the right (in the workspace folder, whenever the panel has room for it) and, when the panel is wide (e.g. maximized), a left rail (see starbit.claude.leftRail)."
+        },
+        "starbit.claude.leftRail": {
+          "type": "string",
+          "enum": [
+            "roadmap",
+            "stats"
+          ],
+          "enumDescriptions": [
+            "The plan roadmap: a little overworld where a traveller walks from step to step of the current plan file",
+            "Session stats: tokens, cost, cache and tool use for the active session"
+          ],
+          "default": "roadmap",
+          "description": "What the left side rail shows when the Claude panel is wide. The swap key at the top of the rail changes it too."
+        },
+        "starbit.plan.file": {
+          "type": "string",
+          "default": "Plan-*.md",
+          "scope": "resource",
+          "markdownDescription": "Where plan files live, as a glob relative to the workspace root (e.g. `Plan-*.md`, `docs/plans/*.md`, `PLAN.md`). The roadmap rail shows the most recently changed match, and the ✦ plan template tells Claude to write new plans there. Set it per repo in that repo's `.vscode/settings.json` (Workspace settings). Remember to gitignore the pattern if plans should stay private."
+        },
+        "starbit.promptTemplates": {
+          "type": "array",
+          "default": [],
+          "maxItems": 6,
+          "scope": "resource",
+          "markdownDescription": "Prompt template keys on the Claude composer. Clicking one attaches the template as its own section of the composer; it is sent after what you type. Leave empty for the built-in **plan** and **build** templates. Placeholders: `{{planFile}}` (where new plans go, from `starbit.plan.file`), `{{plan}}` (the plan the roadmap shows), `{{step}}` (its next unchecked step).",
+          "items": {
+            "type": "object",
+            "required": ["label"],
+            "properties": {
+              "label": { "type": "string", "description": "Key label, e.g. 'plan'." },
+              "text": { "type": "string", "description": "The template text." },
+              "file": { "type": "string", "description": "Or: a markdown file holding the template, relative to the workspace root." },
+              "color": {
+                "type": "string",
+                "enum": ["gold", "mint", "blue", "orange", "red", "purple", "cyan", "pink"]
+              }
+            }
+          }
         }
       }
     }

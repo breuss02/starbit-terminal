@@ -6,6 +6,7 @@
   const Md = window.StarbitMd;
   const Stats = window.StarbitStats;
   const TermRail = window.StarbitTermRail;
+  const Roadmap = window.StarbitRoadmap;
 
   const $ = (cls) => root.querySelector('.' + cls);
   const tabsEl = $('tabs');
@@ -19,6 +20,8 @@
   const composerEl = $('composer');
   const inputEl = $('composer-input');
   const sendBtn = $('sendBtn');
+  const tplPart = $('tpl-part');
+  const tplKeys = $('tpl-keys');
   const popEl = $('pop');
   const trayEl = $('tray');
   const statsRail = $('rail-stats');
@@ -43,6 +46,8 @@
   let railed = false; // the tray has room for the terminal rail
   let wide = false; // …and for the stats rail too
   let railsBooted = false; // no rails (and no shell) until boot says whether they are wanted
+  let leftRail = 'roadmap'; // starbit.claude.leftRail: what the left rail shows
+  let templates = []; // starbit.promptTemplates (or the built-in plan + build)
 
   /* ------------------------------------------------------------------ */
   /* helpers                                                            */
@@ -173,6 +178,8 @@
       mode: boot.defaultMode,
       ctxPct: null,
       draft: '',
+      tpl: null, // the prompt template attached to the composer: { label, color, text, open }
+      todos: [], // the latest TodoWrite list, for the roadmap's dialog box
       lastSent: null,
       chips: new Map(), // tool_use_id -> chip
       asks: new Map(), // toolUseID -> card
@@ -234,6 +241,7 @@
       autosize();
       scrollDown(s, true);
     }
+    renderTpl();
     renderTabs();
     updateChrome();
     renderStats();
@@ -314,6 +322,8 @@
           ? 'queue another message…'
           : 'ask claude…';
     sendBtn.disabled = blocked;
+    for (const k of tplKeys.children) k.disabled = !s.alive;
+    roadmap.setTodos(s.todos, s.running);
   }
 
   /* ------------------------------------------------------------------ */
@@ -460,8 +470,31 @@
   const STDOUT_RE = /^\s*<local-command-stdout>([\s\S]*?)<\/local-command-stdout>\s*$/;
   const STDERR_RE = /^\s*<local-command-stderr>([\s\S]*?)<\/local-command-stderr>\s*$/;
 
+  // a prompt sent with a template: "<typed>\n\n<starbit-template name="plan">…</starbit-template>"
+  const TPL_RE = /(?:^|\n+)<starbit-template name="([^"]*)">\n?([\s\S]*?)\n?<\/starbit-template>\s*$/;
+
   function addYou(s, text) {
-    return addBlock(s, el('div', 'msg you', text));
+    const m = String(text).match(TPL_RE);
+    if (!m) return addBlock(s, el('div', 'msg you', text));
+    const typed = text.slice(0, m.index).trim();
+    const bubble = el('div', 'msg you with-tpl');
+    if (typed) bubble.appendChild(el('div', 'you-text', typed));
+    const tpl = templates.find((t) => t.label === m[1]);
+    const chip = el('button', 'you-tpl');
+    chip.dataset.color = tpl ? tpl.color : 'gold';
+    chip.appendChild(el('span', 'you-tpl-star', '✦'));
+    chip.appendChild(el('span', '', m[1] + ' template'));
+    chip.appendChild(el('span', 'chip-arrow', '▶'));
+    chip.title = 'Show the template that was sent';
+    const body = el('div', 'you-tpl-body', m[2]);
+    body.hidden = true;
+    chip.addEventListener('click', () => {
+      body.hidden = !body.hidden;
+      bubble.classList.toggle('open', !body.hidden);
+    });
+    bubble.appendChild(chip);
+    bubble.appendChild(body);
+    return addBlock(s, bubble);
   }
 
   function newClaudeMsg(s) {
@@ -557,7 +590,7 @@
     chip.appendChild(body);
     head.addEventListener('click', () => chip.classList.toggle('open'));
 
-    const c = { el: chip, name, sum: sum.firstChild, meta, state: head.lastChild, body, input: null, done: false, resultEl: null };
+    const c = { s, el: chip, name, sum: sum.firstChild, meta, state: head.lastChild, body, input: null, done: false, resultEl: null };
     s.chips.set(toolUseId, c);
     addBlock(s, chip);
     return c;
@@ -621,6 +654,11 @@
       body.appendChild(el('div', 'text', c.input.command || ''));
       if (c.input.description) body.appendChild(el('div', 'label', c.input.description));
     } else if (c.name === 'TodoWrite') {
+      const owner = c.s;
+      if (owner && Object.keys(c.input).length) {
+        owner.todos = Array.isArray(c.input.todos) ? c.input.todos : [];
+        if (owner.id === activeId) roadmap.setTodos(owner.todos, owner.running);
+      }
       body.appendChild(el('div', 'label', 'todos'));
       const ul = el('ul');
       for (const t of c.input.todos || []) {
@@ -1476,14 +1514,21 @@
   function send() {
     const s = active();
     if (!s || !s.alive || s.needs > 0) return;
-    const text = inputEl.value.trim();
-    if (!text) return;
+    const typed = inputEl.value.trim();
+    const tpl = s.tpl && s.tpl.text.trim() ? s.tpl : null;
+    if (!typed && !tpl) return;
+    // the template goes after what was typed, tagged so the bubble can fold it
+    const text = tpl
+      ? (typed ? typed + '\n\n' : '') + '<starbit-template name="' + tpl.label.replace(/"/g, "'") + '">\n' + tpl.text.trim() + '\n</starbit-template>'
+      : typed;
     inputEl.value = '';
     s.draft = '';
+    s.tpl = null;
+    renderTpl();
     autosize();
     hidePop();
 
-    const modelCmd = text.match(/^\/model(?:\s+(\S+))?\s*$/);
+    const modelCmd = !tpl && text.match(/^\/model(?:\s+(\S+))?\s*$/);
     if (modelCmd) {
       // bare /model opens the picker (the CLI's own menu is a TUI)
       if (modelCmd[1]) setModel(s, modelCmd[1]);
@@ -1493,6 +1538,7 @@
     if (/^\/clear\s*$/.test(text)) {
       clearTranscript(s);
       Stats.reset(s.stats);
+      s.todos = [];
     }
     addYou(s, text);
     s.lastSent = text;
@@ -1518,6 +1564,105 @@
     vscode.postMessage({ type: 'setModel', id: s.id, model });
     modelSwitch(s, from, model);
     updateChrome();
+  }
+
+  /* ---- prompt templates: ✦ keys + their own section of the composer ---- */
+
+  // {{planFile}} / {{plan}} / {{step}} from the plan glob and the roadmap's plan
+  function fillTemplate(text) {
+    const info = roadmap.info();
+    const pattern = info.pattern || 'Plan-*.md';
+    const planFile = pattern.includes('*')
+      ? '`' + pattern.replace(/\*\*\//g, '').replace('*', '<Name>') + '` (pick a short name; it must match `' + pattern + '`)'
+      : '`' + pattern + '`';
+    const plan = info.rel ? '`' + info.rel + '`' : 'the newest plan file matching `' + pattern + '`';
+    const step = info.step ? '"' + info.step + '"' : 'the first unchecked step';
+    return String(text)
+      .replace(/\{\{\s*planFile\s*\}\}/g, planFile)
+      .replace(/\{\{\s*plan\s*\}\}/g, plan)
+      .replace(/\{\{\s*step\s*\}\}/g, step);
+  }
+
+  function renderTplKeys() {
+    tplKeys.textContent = '';
+    for (const t of templates) {
+      const k = el('button', 'key tpl-key');
+      k.dataset.color = t.color || 'gold';
+      k.appendChild(el('span', 'tpl-key-star', '✦'));
+      k.appendChild(el('span', 'tpl-key-label', t.label));
+      k.title = 'Attach the ' + t.label + ' template to this prompt';
+      k.setAttribute('aria-label', k.title);
+      k.addEventListener('mousedown', (e) => e.preventDefault()); // keep the caret in the text
+      k.addEventListener('click', () => toggleTpl(t));
+      tplKeys.appendChild(k);
+    }
+    tplKeys.hidden = templates.length === 0;
+    renderTpl();
+  }
+
+  function toggleTpl(t) {
+    const s = active();
+    if (!s || !s.alive) return;
+    if (s.tpl && s.tpl.label === t.label) s.tpl = null;
+    else s.tpl = { label: t.label, color: t.color || 'gold', text: fillTemplate(t.text), open: false };
+    renderTpl();
+    inputEl.focus();
+  }
+
+  function renderTpl() {
+    const s = active();
+    const t = s && s.tpl;
+    for (const k of tplKeys.children) {
+      const on = !!t && k.querySelector('.tpl-key-label').textContent === t.label;
+      k.classList.toggle('on', on);
+      k.setAttribute('aria-pressed', on ? 'true' : 'false');
+    }
+    composerEl.classList.toggle('has-tpl', !!t);
+    tplPart.textContent = '';
+    tplPart.hidden = !t;
+    if (!t) return;
+    tplPart.dataset.color = t.color;
+    const head = el('div', 'tpl-head');
+    head.appendChild(el('span', 'tpl-star', '✦'));
+    head.appendChild(el('span', 'tpl-name', t.label + ' template'));
+    const lines = t.text.split('\n').length;
+    head.appendChild(el('span', 'tpl-meta', lines + (lines === 1 ? ' line' : ' lines') + ' · sent after your message'));
+    const view = el('button', 'tpl-btn', t.open ? 'hide' : 'edit');
+    view.title = t.open ? 'Hide the template' : 'Read or edit the template (this prompt only)';
+    view.addEventListener('click', () => {
+      t.open = !t.open;
+      renderTpl();
+      if (t.open) tplPart.querySelector('.tpl-text').focus();
+      else inputEl.focus();
+    });
+    head.appendChild(view);
+    const x = el('button', 'tpl-btn tpl-x', '×');
+    x.title = 'Remove the template';
+    x.setAttribute('aria-label', 'Remove the template');
+    x.addEventListener('click', () => {
+      s.tpl = null;
+      renderTpl();
+      inputEl.focus();
+    });
+    head.appendChild(x);
+    tplPart.appendChild(head);
+    if (t.open) {
+      const area = el('textarea', 'tpl-text');
+      area.value = t.text;
+      area.spellcheck = false;
+      area.addEventListener('input', () => {
+        t.text = area.value;
+      });
+      area.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          t.open = false;
+          renderTpl();
+          inputEl.focus();
+        }
+      });
+      tplPart.appendChild(area);
+    }
   }
 
   /* ---- popover (slash commands / models) ---- */
@@ -1734,6 +1879,7 @@
     themeMode = mode;
     document.body.dataset.theme = mode;
     termRail.setTheme(mode);
+    roadmap.setTheme(mode);
   }
   themeBtn.addEventListener('click', () => {
     applyTheme(themeMode === 'dark' ? 'light' : 'dark');
@@ -1867,6 +2013,55 @@
   const termParts = railChrome(termRailEl, 'term', 'terminal', 'right');
   const statsBody = statsParts.body;
 
+  // the left rail holds either the session stats or the plan roadmap
+  // (starbit.claude.leftRail); the swap key beside its fold key flips it
+  const roadBody = el('div', 'rail-body rm-body');
+  statsRail.insertBefore(roadBody, statsParts.strip);
+  const swapKey = el('button', 'key rail-swap');
+  statsRail.insertBefore(swapKey, statsParts.body);
+  swapKey.addEventListener('click', () => {
+    setLeftRail(leftRail === 'stats' ? 'roadmap' : 'stats');
+    vscode.postMessage({ type: 'setLeftRail', rail: leftRail });
+    swapKey.focus({ preventScroll: true });
+  });
+
+  const roadmap = Roadmap.mount(roadBody, {
+    theme: themeMode,
+    onOpen: (file, line) => {
+      if (file) vscode.postMessage({ type: 'openFile', path: file + ':' + (line || 1) });
+    },
+    onPick: () => vscode.postMessage({ type: 'planPick' })
+  });
+
+  const SWAP_ICON = {
+    // a little map (switch to the roadmap) / a bar chart (switch to stats)
+    roadmap:
+      '<svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><path d="M1.8 3.6 5.6 2.2l4.8 1.6 3.8-1.4v10l-3.8 1.4-4.8-1.6-3.8 1.4z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/><path d="M5.6 2.2v10M10.4 3.8v10" stroke="currentColor" stroke-width="1.5"/></svg>',
+    stats:
+      '<svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><path d="M2.5 13.5h11" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><rect x="3.5" y="8" width="2.4" height="4.2" rx="0.6" fill="currentColor"/><rect x="6.9" y="4.5" width="2.4" height="7.7" rx="0.6" fill="currentColor"/><rect x="10.3" y="6.5" width="2.4" height="5.7" rx="0.6" fill="currentColor"/></svg>'
+  };
+  const LEFT_LABEL = { stats: 'session stats', roadmap: 'roadmap' };
+
+  function setLeftRail(rail) {
+    leftRail = rail === 'stats' ? 'stats' : 'roadmap';
+    const other = leftRail === 'stats' ? 'roadmap' : 'stats';
+    statsRail.dataset.show = leftRail;
+    statsRail.setAttribute('aria-label', leftRail === 'stats' ? 'Session stats' : 'Plan roadmap');
+    statsBody.hidden = leftRail !== 'stats';
+    roadBody.hidden = leftRail !== 'roadmap';
+    swapKey.innerHTML = SWAP_ICON[other];
+    swapKey.title = 'Show ' + LEFT_LABEL[other] + ' instead';
+    swapKey.setAttribute('aria-label', swapKey.title);
+    const label = LEFT_LABEL[leftRail];
+    statsParts.toggle.title = 'Hide ' + label;
+    statsParts.toggle.setAttribute('aria-label', 'Hide ' + label);
+    statsParts.strip.title = 'Show ' + label;
+    statsParts.strip.setAttribute('aria-label', 'Show ' + label);
+    statsParts.strip.querySelector('.rail-strip-label').textContent = label;
+    applyRails();
+    renderStats();
+  }
+
   const termRail = TermRail.mount(termParts.body, {
     theme: themeMode,
     onFocus: (on) => termRailEl.classList.toggle('focused', on)
@@ -1886,6 +2081,7 @@
     trayEl.style.setProperty('--rail-l', (collapsed.stats ? STRIP : railPx) + 'px');
     trayEl.style.setProperty('--rail-r', (collapsed.term ? STRIP : termPx) + 'px');
     termRail.setVisible(railed && !collapsed.term && StarBit.deck === 'claude');
+    roadmap.setVisible(wide && !collapsed.stats && leftRail === 'roadmap' && StarBit.deck === 'claude');
   }
 
   function setCollapsed(key, on) {
@@ -1963,7 +2159,7 @@
   });
 
   function renderStats() {
-    if (!wide || collapsed.stats) return;
+    if (!wide || collapsed.stats || leftRail !== 'stats') return;
     const s = active();
     if (!s) return;
     Stats.render(statsBody, s.stats, {
@@ -1975,7 +2171,7 @@
 
   let statsFrame = 0;
   function statsChanged(s, kind) {
-    if (!wide || collapsed.stats || s.id !== activeId) return;
+    if (!wide || collapsed.stats || leftRail !== 'stats' || s.id !== activeId) return;
     if (kind === 'live') {
       Stats.tick(statsBody, s.stats);
       return;
@@ -1991,7 +2187,7 @@
   // the "working 14s" line counts up while a turn runs
   setInterval(() => {
     const s = active();
-    if (s && s.stats.live && statsShown() && !collapsed.stats) Stats.tick(statsBody, s.stats);
+    if (s && s.stats.live && statsShown() && !collapsed.stats && leftRail === 'stats') Stats.tick(statsBody, s.stats);
   }, 1000);
 
   /* ------------------------------------------------------------------ */
@@ -2010,7 +2206,11 @@
           collapsed.stats = msg.rails.stats === true;
           termWant = Number(msg.rails.termPx) > 0 ? Math.round(msg.rails.termPx) : 0;
         }
+        templates = Array.isArray(msg.templates) ? msg.templates : [];
+        renderTplKeys();
+        if (msg.plan) roadmap.setPlan(msg.plan);
         railsBooted = true;
+        setLeftRail(msg.leftRail); // lays the rails out too
         layoutRails();
         if (sessions.length === 0) createSession();
         break;
@@ -2105,6 +2305,16 @@
       case 'sidePanels':
         sidePanels = msg.on !== false;
         layoutRails();
+        break;
+      case 'leftRail':
+        if (msg.rail !== leftRail) setLeftRail(msg.rail);
+        break;
+      case 'templates':
+        templates = Array.isArray(msg.items) ? msg.items : [];
+        renderTplKeys();
+        break;
+      case 'plan':
+        roadmap.setPlan(msg);
         break;
       case 'newSession':
         createSession();

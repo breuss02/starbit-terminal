@@ -7,7 +7,9 @@ import { SessionManager } from './SessionManager';
 import { resolveClaude } from './resolveClaude';
 import { readHistory } from './transcript';
 import { openFileLink, readTheme, saveDrop } from '../openFile';
-import type { InboundMsg, OutboundMsg, RailsState, ResumableSession } from './protocol';
+import { PlanWatcher } from './plan';
+import { readTemplates } from './templates';
+import type { InboundMsg, LeftRail, OutboundMsg, RailsState, ResumableSession } from './protocol';
 import type { PermissionMode } from '@anthropic-ai/claude-agent-sdk' with { 'resolution-mode': 'import' };
 
 const RESUME_KEY = 'starbit.claude.sessions';
@@ -21,12 +23,17 @@ export class ClaudeDeck {
   private readonly waiting = new Map<string, string>();
   /** Sockets whose process is still starting → prompts sent meanwhile (flushed once it is up). */
   private readonly starting = new Map<string, string[]>();
+  /** The plan file the roadmap rail draws (started on the webview's first `ready`). */
+  private readonly plans: PlanWatcher;
+  private plansStarted = false;
 
   constructor(
     private readonly context: vscode.ExtensionContext,
     private readonly post: (message: OutboundMsg) => void,
     private readonly setBadge: (n: number) => void
-  ) {}
+  ) {
+    this.plans = new PlanWatcher(context, (p) => this.post({ type: 'plan', ...p }));
+  }
 
   /* ---- public, for commands --------------------------------------- */
 
@@ -43,6 +50,21 @@ export class ClaudeDeck {
     this.post({ type: 'sidePanels', on: this.sidePanels() });
   }
 
+  /** `starbit.claude.leftRail` changed. */
+  pushLeftRail(): void {
+    this.post({ type: 'leftRail', rail: this.leftRail() });
+  }
+
+  /** `starbit.promptTemplates` changed. */
+  pushTemplates(): void {
+    this.post({ type: 'templates', items: readTemplates() });
+  }
+
+  /** `starbit.plan.file` changed: watch the new glob and re-scan. */
+  restartPlans(): void {
+    if (this.plansStarted) this.plans.start();
+  }
+
   selfTest(): Promise<string> {
     const config = vscode.workspace.getConfiguration('starbit');
     return this.manager.selfTest(config.get<string>('claudePath', ''), this.cwd(), this.clientApp());
@@ -53,6 +75,8 @@ export class ClaudeDeck {
     this.starting.clear();
     this.waiting.clear();
     this.setBadge(0);
+    this.plans.dispose();
+    this.plansStarted = false; // a re-shown view starts watching again on `ready`
   }
 
   /* ---- helpers ------------------------------------------------------ */
@@ -87,6 +111,11 @@ export class ClaudeDeck {
 
   private sidePanels(): boolean {
     return vscode.workspace.getConfiguration('starbit').get<boolean>('claude.sidePanels', true);
+  }
+
+  private leftRail(): LeftRail {
+    const r = vscode.workspace.getConfiguration('starbit').get<string>('claude.leftRail', 'roadmap');
+    return r === 'stats' ? 'stats' : 'roadmap';
   }
 
   private rails(): RailsState {
@@ -129,8 +158,17 @@ export class ClaudeDeck {
           model: config.get<string>('claude.model', ''),
           resumable: this.resumable(),
           sidePanels: this.sidePanels(),
-          rails: this.rails()
+          rails: this.rails(),
+          leftRail: this.leftRail(),
+          templates: readTemplates(),
+          plan: this.plans.current() ?? null
         });
+        // first load starts the watcher (it posts once scanned); a reload re-scans
+        if (this.plansStarted) void this.plans.refresh();
+        else {
+          this.plansStarted = true;
+          this.plans.start();
+        }
         break;
       }
 
@@ -267,6 +305,25 @@ export class ClaudeDeck {
         break;
       }
 
+      case 'setLeftRail':
+        // saved where the user has it: a workspace value wins over the global one
+        void config.update(
+          'claude.leftRail',
+          msg.rail === 'stats' ? 'stats' : 'roadmap',
+          config.inspect('claude.leftRail')?.workspaceValue !== undefined
+            ? vscode.ConfigurationTarget.Workspace
+            : vscode.ConfigurationTarget.Global
+        );
+        break;
+
+      case 'planPick':
+        await this.plans.pick(msg.rel);
+        break;
+
+      case 'planRefresh':
+        await this.plans.refresh();
+        break;
+
       case 'setTheme':
         void config.update('theme', msg.theme === 'dark' ? 'dark' : 'light', vscode.ConfigurationTarget.Global);
         break;
@@ -316,12 +373,16 @@ export class ClaudeDeck {
   </header>
 
   <main class="tray">
-    <aside class="rail rail-stats" aria-label="Session stats" hidden></aside>
+    <aside class="rail rail-stats" aria-label="Session stats or plan roadmap" hidden></aside>
     <div class="stage"></div>
     <aside class="rail rail-term" aria-label="Terminal" hidden></aside>
     <div class="composer">
-      <textarea class="composer-input" rows="1" placeholder="ask claude…" spellcheck="false"></textarea>
-      <button class="sendBtn key key-claude" title="Send (Enter)">send</button>
+      <div class="tpl-part" hidden></div>
+      <div class="composer-row">
+        <div class="tpl-keys" role="group" aria-label="Prompt templates"></div>
+        <textarea class="composer-input" rows="1" placeholder="ask claude…" spellcheck="false"></textarea>
+        <button class="sendBtn key key-claude" title="Send (Enter)">send</button>
+      </div>
     </div>
     <div class="pop" hidden></div>
   </main>`;
