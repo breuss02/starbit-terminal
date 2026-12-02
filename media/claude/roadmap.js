@@ -84,6 +84,7 @@
     let theme = opts.theme === 'dark' ? 'dark' : 'light';
     let payload = null; // { pattern, files, file, rel, plan }
     let todos = [];
+    let pets = []; // the pet yard (a finished plan's pet waits by the castle)
     let running = false;
     let visible = false;
     let dirty = true;
@@ -947,6 +948,26 @@
         const rows = phase === 1 ? KID_DOWN_WALK : phase === 3 ? mirror(KID_DOWN_WALK) : KID_DOWN;
         blit(g, rows, x, y - (phase % 2 ? 1 : 0), colors, false);
       }
+      // a finished plan: its pet (or its egg, until it has hatched) stands beside the traveller
+      const mine = L.at.kind === 'goal' && L.at.cleared && payload && payload.plan ? petOf(payload) : null;
+      if (mine && !walking && window.StarbitYard) {
+        const A = ANIMALS[mine.species];
+        const t = reduceMotion() ? 0 : now;
+        if (!mine.named) {
+          const wob = Math.floor(t / 160) % 8 < 2 ? (Math.floor(t / 80) % 2 ? 1 : -1) : 0;
+          g.fillStyle = P.shadow;
+          g.fillRect(x + 13, y + 14, 6, 1);
+          window.StarbitYard.drawEgg(g, mine, x + 12 + wob, y + 7, false, P);
+        } else if (A) {
+          const w = A.frames[0][0].length;
+          const h = A.frames[0].length;
+          const fly = A.kind === 'flyer' || A.kind === 'glider';
+          const bob = fly ? 4 + Math.round(Math.sin(t / 400) * 2) : Math.floor(t / 900) % 4 === 0 ? 1 : 0;
+          g.fillStyle = P.shadow;
+          g.fillRect(x + 13, y + 14, w - 2, 1);
+          window.StarbitYard.drawPet(g, mine, 0, x + 12, y + 14 - h - bob, true, t, P);
+        }
+      }
       // a sparkle over the traveller while Claude is working
       if (running && !walking && !reduceMotion()) {
         const tw = Math.floor(now / 200) % 6;
@@ -961,6 +982,15 @@
           }
         }
       }
+    }
+
+    // the pet earned on this plan, if any
+    function petOf(p) {
+      for (let i = pets.length - 1; i >= 0; i--) {
+        const x = pets[i];
+        if (x.plan && x.plan.rel === p.rel && x.plan.title === p.plan.title) return x;
+      }
+      return null;
     }
 
     function step(now) {
@@ -1059,6 +1089,10 @@
           if (running) kick();
           else paint(performance.now());
         }
+      },
+      setPets(list) {
+        pets = Array.isArray(list) ? list : [];
+        if (visible && layout) paint(performance.now());
       },
       setTheme(mode) {
         theme = mode === 'dark' ? 'dark' : 'light';

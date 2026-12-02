@@ -150,6 +150,7 @@ ${this.claude.bodyHtml(switchHtml)}
   <script src="${uri('media', 'claude', 'termrail.js')}"></script>
   <script src="${uri('media', 'claude', 'roadmap-art.js')}"></script>
   <script src="${uri('media', 'claude', 'roadmap.js')}"></script>
+  <script src="${uri('media', 'claude', 'yard.js')}"></script>
   <script src="${uri('media', 'claude', 'main.js')}"></script>
 </body>
 </html>`;

@@ -385,6 +385,8 @@
       '.kYk...kYk.',
       '.kk.....kk.'
     ],
+    egg: ['..kkk..', '.kWWWk.', 'kWWsWWk', 'kWsWWWk', 'kWWWWsk', 'kWWWWWk', '.kkkkk.'],
+    eggCrack: ['..kkk..', '.kWWWk.', 'kWkWkWk', 'kkWkWkk', 'kWWWWsk', 'kWWWWWk', '.kkkkk.'],
     signpost: ['kkkkkkk', 'kWWWWWk', 'kwwwwwk', 'kkkkkkk', '..kTk..', '..kTk..'],
     lamp: ['kYk', '.k.', '.k.', '.k.', 'kkk']
   };
@@ -392,6 +394,55 @@
   /* ---- animals (facing right; mirrored to face left) ----------------- */
 
   const ANIMALS = {
+    squirrel: {
+      kind: 'hopper', range: 18, speed: 12,
+      frames: [
+        ['.kkkk.....k.k.', 'kOOOOk...kOkOk', 'kOooOOk..kOOEk', '.kkkoOk.kOOOOk', '...kOOkkOOOkk.', '...kOOOOOOk...', '...kOOOWWOk...', '....kOkkOk....', '....kk..kk....'],
+        ['.kkkk.....k.k.', 'kOOOOk...kOkOk', 'kOooOOk..kOOEk', '.kkkoOk.kOOOOk', '...kOOkkOOOkk.', '...kOOOOOOk...', '...kOOOWWOk...', '...kOk..kOk...', '...kk....kk...']
+      ],
+      colors: (P) => ({ k: P.k, O: '#c0703a', o: '#e8a86a', W: '#f4e2bc', E: P.k })
+    },
+    fennec: {
+      kind: 'walker', range: 22, speed: 12,
+      frames: [
+        ['.........k...k.', '........kPk.kPk', '........kSkkkSk', '........kSSSSEk', 'kWSSkkkkkSSSSSk', 'kWSSSSSSSSSSkk.', '.kkSSSSSSSSk...', '...kk.k.kk.....'],
+        ['.........k...k.', '........kPk.kPk', '........kSkkkSk', '........kSSSSEk', 'kWSSkkkkkSSSSSk', 'kWSSSSSSSSSSkk.', '.kkSSSSSSSSk...', '....kk.kk.k....']
+      ],
+      colors: (P) => ({ k: P.k, S: '#e9c48a', W: '#8a6a40', P: '#f4a6b8', E: P.k })
+    },
+    // water pets (the pet yard's lakes and ocean)
+    duck: {
+      kind: 'swimmer', range: 0, speed: 7,
+      frames: [
+        ['......kkk..', '.....kGGGk.', '.....kGEGYk', 'kk...kWWk..', 'kBBkkBBBBk.', 'kBBBBBBBBk.', '.kkkkkkkk..'],
+        ['......kkk..', '.....kGGGk.', '.....kGEGYk', '.k...kWWk..', 'kBBkkBBBBk.', 'kBBBBBBBBk.', '.kkkkkkkk..']
+      ],
+      colors: (P) => ({ k: P.k, G: '#2f7d4a', E: P.k, Y: '#f5c84c', W: '#ffffff', B: '#a87a52' })
+    },
+    koi: {
+      kind: 'swimmer', range: 0, speed: 9, dive: true,
+      frames: [
+        ['...kkkk..', 'k.kOOWOk.', 'OkOWOOOEk', 'k.kOOWOk.', '...kkkk..'],
+        ['...kkkk..', '.kkOOWOk.', 'kOOWOOOEk', '.kkOOWOk.', '...kkkk..']
+      ],
+      colors: (P) => ({ k: P.k, O: '#f7941d', W: '#ffffff', E: P.k })
+    },
+    turtle: {
+      kind: 'swimmer', range: 0, speed: 5,
+      frames: [
+        ['...kkkkk....', '..kGgGgGkkk.', '.kGgGgGgkSSk', 'kGGGGGGGkSEk', '.kSkkkkSkkk.', '..k....k....'],
+        ['...kkkkk....', '..kGgGgGkkk.', '.kGgGgGgkSSk', 'kGGGGGGGkSEk', '.kkSkkSkkkk.', '...k..k.....']
+      ],
+      colors: (P) => ({ k: P.k, G: '#4f9a5a', g: '#2f7d4a', S: '#9fd08a', E: P.k })
+    },
+    dolphin: {
+      kind: 'swimmer', range: 0, speed: 16, dive: true,
+      frames: [
+        ['.......kk.....', '......kBk.....', 'k...kkBBBkkk..', 'kBkkBBBBBBBEkk', 'kBBBBBWWWWBBBk', '.k..kkkkkkkk..'],
+        ['.......kk.....', '......kBk.....', '....kkBBBkkk..', '.kkkBBBBBBBEkk', 'kBBBBBWWWWBBBk', 'k...kkkkkkkk..']
+      ],
+      colors: (P) => ({ k: P.k, B: '#6f9fd8', W: '#e8f2fb', E: P.k })
+    },
     rabbit: {
       kind: 'hopper', range: 18, speed: 9,
       frames: [
@@ -517,7 +568,7 @@
       leafAlt: [['#d0574f', '#ef8a6a'], ['#e8b830', '#f8dc6a'], ['#e0823a', '#f5b65a']],
       decor: [['tree', 0.42], ['bush', 0.06], ['pumpkin', 0.05]],
       houses: ['cottage', 'barn', 'windmill'],
-      landmark: 'windmill', animals: ['hedgehog', 'hedgehog', 'bird']
+      landmark: 'windmill', animals: ['hedgehog', 'squirrel', 'hedgehog', 'squirrel', 'bird']
     },
     coast: {
       ground: '#f2e2a8', tuft: '#e2cd8c', hi: '#fff4cf', path: '#b98a58', pathEdge: '#7d5634', pebble: '#a07444',
@@ -532,7 +583,7 @@
       leaf: '#4fae5c', leafHi: '#3a8a48', detail: 'ripples',
       decor: [['cactus', 0.3], ['rock', 0.1], ['skull', 0.04]],
       houses: ['adobe', 'adobe', 'tent'],
-      landmark: 'pyramid', animals: ['lizard', 'lizard', 'tumbleweed']
+      landmark: 'pyramid', animals: ['lizard', 'fennec', 'lizard', 'tumbleweed']
     },
     snow: {
       ground: '#eef4fb', tuft: '#d2deed', hi: '#ffffff', path: '#c3d2e6', pathEdge: '#9fb3cf', pebble: '#b2c3da',
@@ -756,9 +807,90 @@
     }
   }
 
+  /* ---- pets: the animals earned by finishing plans --------------------- */
+
+  /** Which animals can be earned in each biome (matches src/claude/pets.ts). */
+  const PET_SPECIES = {
+    meadow: ['rabbit', 'butterfly'],
+    forest: ['fox', 'bird'],
+    autumn: ['hedgehog', 'squirrel'],
+    coast: ['crab', 'gull'],
+    desert: ['lizard', 'fennec'],
+    snow: ['penguin', 'hare'],
+    lake: ['duck', 'koi'],
+    ocean: ['turtle', 'dolphin']
+  };
+  /** The shortest plan that can bring home a pet of each area. */
+  const FIRST_STEPS = { meadow: 3, forest: 6, lake: 8, coast: 11, desert: 17, ocean: 20, snow: 23, autumn: 31 };
+
+  const RARITY = {
+    common: { label: 'common', color: '#9aa1ad' },
+    tinted: { label: 'tinted', color: '#3ec98f' },
+    shiny: { label: 'shiny', color: '#2f9df4' },
+    glow: { label: 'glowing', color: '#a86cc4' },
+    golden: { label: 'golden', color: '#e0a020' }
+  };
+
+  function toHsl(hex) {
+    const n = parseInt(hex.slice(1), 16);
+    const r = ((n >> 16) & 255) / 255;
+    const g = ((n >> 8) & 255) / 255;
+    const b = (n & 255) / 255;
+    const mx = Math.max(r, g, b);
+    const mn = Math.min(r, g, b);
+    const l = (mx + mn) / 2;
+    if (mx === mn) return [0, 0, l];
+    const d = mx - mn;
+    const sat = l > 0.5 ? d / (2 - mx - mn) : d / (mx + mn);
+    let h = mx === r ? (g - b) / d + (g < b ? 6 : 0) : mx === g ? (b - r) / d + 2 : (r - g) / d + 4;
+    return [h / 6, sat, l];
+  }
+
+  function fromHsl(h, sat, l) {
+    const f = (n) => {
+      const k = (n + h * 12) % 12;
+      const a = sat * Math.min(l, 1 - l);
+      return Math.round((l - a * Math.max(-1, Math.min(k - 3, 9 - k, 1))) * 255);
+    };
+    return '#' + ((1 << 24) | (f(0) << 16) | (f(8) << 8) | f(4)).toString(16).slice(1);
+  }
+
+  /** A pet's colours: the species' own, re-coloured by its rarity. */
+  function petColors(pet, P) {
+    const A = ANIMALS[pet.species] || ANIMALS.rabbit;
+    const base = A.colors(P, pet.hue || 0);
+    const out = {};
+    const night = P.night;
+    for (const key in base) {
+      let c = base[key];
+      if (key === 'k' || key === 'E' || !/^#[0-9a-f]{6}$/i.test(c)) {
+        out[key] = c;
+        continue;
+      }
+      if (pet.rarity === 'tinted' || pet.rarity === 'shiny') {
+        // a new hue, a third of the wheel or more away from the usual one
+        const [h, sat, l] = toHsl(c);
+        const turn = 0.25 + (pet.hue || 0) * 0.5;
+        // white fur gets a pastel wash instead (it has no hue to turn)
+        c = sat < 0.08 ? fromHsl((pet.hue || 0) % 1, 0.55, Math.min(l, 0.86)) : fromHsl((h + turn) % 1, Math.min(1, sat * (pet.rarity === 'shiny' ? 1.15 : 1)), l);
+      } else if (pet.rarity === 'golden') {
+        const l = toHsl(c)[2];
+        c = l > 0.78 ? '#fff1b0' : l > 0.55 ? '#f5c84c' : l > 0.35 ? '#e0a020' : '#a8741a';
+      }
+      out[key] = night && pet.rarity !== 'golden' ? mix(c, NIGHT, 0.25) : c;
+    }
+    return out;
+  }
+
+  /** The glow colour of a pet (glowing ones only: their tint, softened). */
+  function petGlow(pet) {
+    return fromHsl(pet.hue || 0, 0.85, 0.7);
+  }
+
   window.StarbitRoadmapArt = {
-    SPR, ANIMALS, BIOMES, OUTLINE,
+    SPR, ANIMALS, BIOMES, ORDER, OUTLINE,
     mix, hash, mirror, blit, muted, shade,
-    biomesFor, palette, house, landmark, decor, groundTile
+    biomesFor, palette, house, landmark, decor, groundTile,
+    PET_SPECIES, FIRST_STEPS, RARITY, petColors, petGlow
   };
 })();

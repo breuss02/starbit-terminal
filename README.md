@@ -163,7 +163,7 @@ keys instead of TUI menus:
     tents, igloos), landmark (clock tower, great tree, windmill, lighthouse,
     stepped temple), scenery, weather (falling leaves, snow) and animals
     that wander about (rabbits, butterflies, foxes, birds, hedgehogs, crabs,
-    gulls, fish, lizards, tumbleweeds, penguins, hares). The dark theme is
+    gulls, fish, squirrels, fennecs, lizards, tumbleweeds, penguins, hares). The dark theme is
     the same world at dusk: lit windows, street lamps, a lighthouse beam
     and fireflies. A traveller
     stands at the next unchecked step (or one marked `- [~]`), walks there
@@ -171,6 +171,26 @@ keys instead of TUI menus:
     box underneath shows Claude's current todo. Click a sign or step to open
     the plan at that line; ⇄ cycles through the matching plan files. A plan
     with no checkboxes shows its `##` sections without progress.
+  - *Pet yard* (the paw key in the bar): finishing a plan earns a pet.
+    When every `- [ ]` of a plan with 3 or more steps gets ticked (and
+    StarBit saw it unfinished first, so an old finished plan pays
+    nothing), an egg appears beside the traveller at the castle, the paw
+    key carries an egg and a "journey complete" card pops up. Open the
+    yard and the egg hatches into one of the animals of a biome the
+    journey crossed; plans of 8+ steps can also bring home lake pets
+    (ducks, koi) and 20+ steps ocean pets (turtles, dolphins). An area
+    still locked is favoured for the first resident. Longer journeys also
+    roll rarer variants: tinted, shiny (sparkles), glowing (a halo) and
+    golden. Name it as it hatches.
+    The yard is one island: meadow, forest, autumn grove, desert and
+    snowfield blending into each other, a beach all round, lakes and the
+    ocean. An area stays blocked off (greyed, taped off, its landmark only a
+    blueprint, with how long a plan reaches it) until its first resident
+    arrives. Scroll or −/+ to zoom, drag the ground to pan, *fit* for the
+    whole island. Pets wander their own area; click one for a hop and a
+    heart and its card (rename it there, or let it go), or drag it
+    somewhere else in its area. Pets are kept in VS Code's global storage,
+    so the same yard follows you to every workspace.
   - *Session stats* (left, when the panel is wide — e.g. maximized,
     1180px+ of tray — and there is room left beside the terminal; for the
     socket in front; its fold is remembered): total tokens, a cache read / cache write / input /

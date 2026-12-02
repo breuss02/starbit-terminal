@@ -7,6 +7,7 @@
   const Stats = window.StarbitStats;
   const TermRail = window.StarbitTermRail;
   const Roadmap = window.StarbitRoadmap;
+  const Yard = window.StarbitYard;
 
   const $ = (cls) => root.querySelector('.' + cls);
   const tabsEl = $('tabs');
@@ -17,6 +18,7 @@
   const stopBtn = $('stopBtn');
   const themeBtn = $('themeBtn');
   const homeBtn = $('homeBtn');
+  const yardBtn = $('yardBtn');
   const composerEl = $('composer');
   const inputEl = $('composer-input');
   const sendBtn = $('sendBtn');
@@ -1880,6 +1882,7 @@
     document.body.dataset.theme = mode;
     termRail.setTheme(mode);
     roadmap.setTheme(mode);
+    yard.setTheme(mode);
   }
   themeBtn.addEventListener('click', () => {
     applyTheme(themeMode === 'dark' ? 'light' : 'dark');
@@ -2032,6 +2035,77 @@
     },
     onPick: () => vscode.postMessage({ type: 'planPick' })
   });
+
+  /* ---- the pet yard: pets earned by finishing plans ---------------- */
+
+  const yard = Yard.mount(document.body, {
+    theme: themeMode,
+    onName: (id, name) => {
+      vscode.postMessage({ type: 'petName', id, name });
+      renderYardKey();
+    },
+    onRelease: (id) => vscode.postMessage({ type: 'petRelease', id }),
+    onToggle: (open) => {
+      yardBtn.classList.toggle('on', open);
+      if (open) hideToast();
+      renderYardKey();
+    }
+  });
+  yardBtn.addEventListener('click', () => yard.toggle());
+
+  // the yard key carries an egg while a pet is waiting to hatch
+  function renderYardKey() {
+    const n = yard.waiting();
+    yardBtn.dataset.eggs = n ? String(n) : '';
+    yardBtn.title = n ? (n === 1 ? 'An egg is waiting to hatch in the pet yard' : n + ' eggs are waiting to hatch in the pet yard') : 'Pet yard — pets earned by finishing plans';
+  }
+
+  // "journey complete": a little card over the chat, with the egg wobbling
+  let toastEl = null;
+  let toastTimer = 0;
+  function hideToast() {
+    clearTimeout(toastTimer);
+    if (toastEl) toastEl.remove();
+    toastEl = null;
+  }
+  function showToast(pet) {
+    hideToast();
+    const t = el('div', 'yard-toast');
+    t.setAttribute('role', 'status');
+    const egg = el('canvas', 'yard-toast-egg');
+    egg.width = 9;
+    egg.height = 9;
+    Yard.drawEgg(egg.getContext('2d'), pet, 1, 1, false, window.StarbitRoadmapArt.palette(pet.biome, themeMode));
+    t.appendChild(egg);
+    const words = el('div', 'yard-toast-words');
+    words.appendChild(el('b', '', 'Journey complete!'));
+    words.appendChild(el('span', '', 'Something is hatching in the pet yard…'));
+    t.appendChild(words);
+    const go = el('button', 'key yard-toast-go', 'see it');
+    go.addEventListener('click', () => {
+      hideToast();
+      yard.open();
+    });
+    t.appendChild(go);
+    const x = el('button', 'yard-toast-x', '✕');
+    x.title = 'Later';
+    x.setAttribute('aria-label', 'Dismiss');
+    x.addEventListener('click', hideToast);
+    t.appendChild(x);
+    trayEl.appendChild(t);
+    toastEl = t;
+    toastTimer = setTimeout(hideToast, 20000);
+  }
+
+  function setPets(list, hatched) {
+    yard.setPets(list, hatched);
+    roadmap.setPets(list);
+    renderYardKey();
+    if (hatched && !yard.isOpen()) {
+      const pet = (list || []).find((p) => p.id === hatched);
+      if (pet) showToast(pet);
+    }
+  }
 
   const SWAP_ICON = {
     // a little map (switch to the roadmap) / a bar chart (switch to stats)
@@ -2209,6 +2283,7 @@
         templates = Array.isArray(msg.templates) ? msg.templates : [];
         renderTplKeys();
         if (msg.plan) roadmap.setPlan(msg.plan);
+        setPets(msg.pets || []);
         railsBooted = true;
         setLeftRail(msg.leftRail); // lays the rails out too
         layoutRails();
@@ -2315,6 +2390,9 @@
         break;
       case 'plan':
         roadmap.setPlan(msg);
+        break;
+      case 'pets':
+        setPets(msg.pets || [], msg.hatched);
         break;
       case 'newSession':
         createSession();

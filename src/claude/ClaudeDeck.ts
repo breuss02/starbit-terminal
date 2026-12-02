@@ -9,6 +9,7 @@ import { readHistory } from './transcript';
 import { openFileLink, readTheme, saveDrop } from '../openFile';
 import { PlanWatcher } from './plan';
 import { readTemplates } from './templates';
+import { PetStore } from './pets';
 import type { InboundMsg, LeftRail, OutboundMsg, RailsState, ResumableSession } from './protocol';
 import type { PermissionMode } from '@anthropic-ai/claude-agent-sdk' with { 'resolution-mode': 'import' };
 
@@ -26,13 +27,21 @@ export class ClaudeDeck {
   /** The plan file the roadmap rail draws (started on the webview's first `ready`). */
   private readonly plans: PlanWatcher;
   private plansStarted = false;
+  /** Pets earned by finishing plans (the pet yard). */
+  private readonly petStore: PetStore;
 
   constructor(
     private readonly context: vscode.ExtensionContext,
     private readonly post: (message: OutboundMsg) => void,
     private readonly setBadge: (n: number) => void
   ) {
-    this.plans = new PlanWatcher(context, (p) => this.post({ type: 'plan', ...p }));
+    this.petStore = new PetStore(context);
+    this.plans = new PlanWatcher(context, (p) => {
+      this.post({ type: 'plan', ...p });
+      // every box ticked on a plan we watched being worked on: a pet hatches
+      const pet = this.petStore.observe(p);
+      if (pet) this.post({ type: 'pets', pets: this.petStore.pets(), hatched: pet.id });
+    });
   }
 
   /* ---- public, for commands --------------------------------------- */
@@ -161,7 +170,8 @@ export class ClaudeDeck {
           rails: this.rails(),
           leftRail: this.leftRail(),
           templates: readTemplates(),
-          plan: this.plans.current() ?? null
+          plan: this.plans.current() ?? null,
+          pets: this.petStore.pets()
         });
         // first load starts the watcher (it posts once scanned); a reload re-scans
         if (this.plansStarted) void this.plans.refresh();
@@ -324,6 +334,14 @@ export class ClaudeDeck {
         await this.plans.refresh();
         break;
 
+      case 'petName':
+        this.post({ type: 'pets', pets: this.petStore.rename(msg.id, String(msg.name || '')) });
+        break;
+
+      case 'petRelease':
+        this.post({ type: 'pets', pets: this.petStore.release(msg.id) });
+        break;
+
       case 'setTheme':
         void config.update('theme', msg.theme === 'dark' ? 'dark' : 'light', vscode.ConfigurationTarget.Global);
         break;
@@ -365,6 +383,9 @@ export class ClaudeDeck {
     <button class="modelBtn key key-model" title="Model">model</button>
     <button class="stopBtn key key-stop" title="Stop the current turn" disabled>
       <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><rect x="3" y="3" width="10" height="10" rx="2.2" fill="currentColor"/></svg>
+    </button>
+    <button class="yardBtn key key-yard" title="Pet yard — pets earned by finishing plans" aria-label="Open the pet yard">
+      <svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><ellipse cx="8" cy="10.6" rx="3.3" ry="2.7" fill="currentColor"/><ellipse cx="3.3" cy="7.2" rx="1.45" ry="1.8" fill="currentColor"/><ellipse cx="12.7" cy="7.2" rx="1.45" ry="1.8" fill="currentColor"/><ellipse cx="5.9" cy="4.1" rx="1.45" ry="1.9" fill="currentColor"/><ellipse cx="10.1" cy="4.1" rx="1.45" ry="1.9" fill="currentColor"/></svg>
     </button>
     <button class="themeBtn key" title="Switch light / dark theme">
       <svg class="ico-sun" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><circle cx="8" cy="8" r="3.1" fill="currentColor"/><path d="M8 1.2v1.9M8 12.9v1.9M1.2 8h1.9M12.9 8h1.9M3.2 3.2l1.3 1.3M11.5 11.5l1.3 1.3M12.8 3.2l-1.3 1.3M4.5 11.5l-1.3 1.3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
