@@ -127,6 +127,16 @@ keys instead of TUI menus:
   `interrupted`, errors. Compaction shows as a card with the token
   before/after count (click it to read the summary); a model switch shows
   the old and new model tiles with star bits hopping between them.
+- **Prompt templates**: the ✦ `plan` and ✦ `build` keys at the left of the
+  composer attach a template as its own tinted section above what you
+  type (click `edit` to read or change it for this prompt, `×` to drop
+  it). It is sent after your message, and the sent bubble folds it into a
+  `plan template ▸` pill. *plan* asks Claude for a plan file in the
+  roadmap's structure (`## Phase` headings, top-level `- [ ]` steps) at
+  `starbit.plan.file`; *build* asks it to work through the roadmap's
+  current plan from its next unchecked step, verifying each step and
+  ticking its box. Replace or add your own in `starbit.promptTemplates`
+  (`{{planFile}}`, `{{plan}}` and `{{step}}` are filled in for you).
 - The status plate shows `model · folder · context%` and turns amber past
   70% and red past 90%.
 - **Side rails** beside the transcript, as their own cards that stay put
@@ -141,6 +151,46 @@ keys instead of TUI menus:
     narrows or the `>_` deck is in front. Drag its left edge to resize it (double-click the edge to reset);
     ↻ in its header restarts the shell. Links, file paths and file drops
     work as in the terminal deck.
+  - *Roadmap* (left, when the panel is wide — the default left rail; the
+    map/chart key beside its fold key swaps it with the session stats, or
+    set `starbit.claude.leftRail`): the newest file matching
+    `starbit.plan.file` drawn as a little pixel-art overworld. Each
+    `- [ ]` step is a house on a winding route, each phase opens with a
+    route sign and ends in a city around a landmark whose star lights once
+    the phase is cleared, and the goal is a castle. Longer plans cross more
+    biomes — meadow, forest, autumn, coast, desert, snow — each with its own
+    houses (cottages, barns, windmills, log cabins, beach huts, adobes,
+    tents, igloos), landmark (clock tower, great tree, windmill, lighthouse,
+    stepped temple), scenery, weather (falling leaves, snow) and animals
+    that wander about (rabbits, butterflies, foxes, birds, hedgehogs, crabs,
+    gulls, fish, squirrels, fennecs, lizards, tumbleweeds, penguins, hares). The dark theme is
+    the same world at dusk: lit windows, street lamps, a lighthouse beam
+    and fireflies. A traveller
+    stands at the next unchecked step (or one marked `- [~]`), walks there
+    when a box is ticked and steps in place while Claude works; the dialog
+    box underneath shows Claude's current todo. Click a sign or step to open
+    the plan at that line; ⇄ cycles through the matching plan files. A plan
+    with no checkboxes shows its `##` sections without progress.
+  - *Pet yard* (the paw key in the bar): finishing a plan earns a pet.
+    When every `- [ ]` of a plan with 3 or more steps gets ticked (and
+    StarBit saw it unfinished first, so an old finished plan pays
+    nothing), an egg appears beside the traveller at the castle, the paw
+    key carries an egg and a "journey complete" card pops up. Open the
+    yard and the egg hatches into one of the animals of a biome the
+    journey crossed; plans of 8+ steps can also bring home lake pets
+    (ducks, koi) and 20+ steps ocean pets (turtles, dolphins). An area
+    still locked is favoured for the first resident. Longer journeys also
+    roll rarer variants: tinted, shiny (sparkles), glowing (a halo) and
+    golden. Name it as it hatches.
+    The yard is one island: meadow, forest, autumn grove, desert and
+    snowfield blending into each other, a beach all round, lakes and the
+    ocean. An area stays blocked off (greyed, taped off, its landmark only a
+    blueprint, with how long a plan reaches it) until its first resident
+    arrives. Scroll or −/+ to zoom, drag the ground to pan, *fit* for the
+    whole island. Pets wander their own area; click one for a hop and a
+    heart and its card (rename it there, or let it go), or drag it
+    somewhere else in its area. Pets are kept in VS Code's global storage,
+    so the same yard follows you to every workspace.
   - *Session stats* (left, when the panel is wide — e.g. maximized,
     1180px+ of tray — and there is room left beside the terminal; for the
     socket in front; its fold is remembered): total tokens, a cache read / cache write / input /
@@ -190,7 +240,10 @@ Or set `starbit.theme` to `light` / `dark` directly.
 | `starbit.claude.defaultMode` | `default` | Permission mode new sessions start in: `default`, `acceptEdits`, `plan`. |
 | `starbit.claude.model` | *(Claude Code default)* | Model for new sessions, e.g. `opus`, `sonnet`. |
 | `starbit.claude.debug` | `false` | Forward the Claude process's stderr to the webview console. |
-| `starbit.claude.sidePanels` | `true` | Show the side rails beside the transcript: the terminal (when there is room) and the stats rail (when the panel is wide). |
+| `starbit.claude.sidePanels` | `true` | Show the side rails beside the transcript: the terminal (when there is room) and the left rail (when the panel is wide). |
+| `starbit.claude.leftRail` | `roadmap` | What the left rail shows: `roadmap` (the plan overworld) or `stats` (session stats). |
+| `starbit.plan.file` | `Plan-*.md` | Where plans live: a glob relative to the workspace root (`docs/plans/*.md`, `PLAN.md`, …). Set it per repo in that repo's `.vscode/settings.json`. |
+| `starbit.promptTemplates` | `[]` | Composer template keys: `{ label, text \| file, color }` objects. Empty = the built-in plan + build templates. |
 
 When Claude Code exits you drop back into your shell — type `claude` to
 start it again, or use the ✦ deck.

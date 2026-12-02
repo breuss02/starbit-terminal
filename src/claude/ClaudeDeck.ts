@@ -7,7 +7,10 @@ import { SessionManager } from './SessionManager';
 import { resolveClaude } from './resolveClaude';
 import { readHistory } from './transcript';
 import { openFileLink, readTheme, saveDrop } from '../openFile';
-import type { InboundMsg, OutboundMsg, RailsState, ResumableSession } from './protocol';
+import { PlanWatcher } from './plan';
+import { readTemplates } from './templates';
+import { PetStore } from './pets';
+import type { InboundMsg, LeftRail, OutboundMsg, RailsState, ResumableSession } from './protocol';
 import type { PermissionMode } from '@anthropic-ai/claude-agent-sdk' with { 'resolution-mode': 'import' };
 
 const RESUME_KEY = 'starbit.claude.sessions';
@@ -21,12 +24,25 @@ export class ClaudeDeck {
   private readonly waiting = new Map<string, string>();
   /** Sockets whose process is still starting → prompts sent meanwhile (flushed once it is up). */
   private readonly starting = new Map<string, string[]>();
+  /** The plan file the roadmap rail draws (started on the webview's first `ready`). */
+  private readonly plans: PlanWatcher;
+  private plansStarted = false;
+  /** Pets earned by finishing plans (the pet yard). */
+  private readonly petStore: PetStore;
 
   constructor(
     private readonly context: vscode.ExtensionContext,
     private readonly post: (message: OutboundMsg) => void,
     private readonly setBadge: (n: number) => void
-  ) {}
+  ) {
+    this.petStore = new PetStore(context);
+    this.plans = new PlanWatcher(context, (p) => {
+      this.post({ type: 'plan', ...p });
+      // every box ticked on a plan we watched being worked on: a pet hatches
+      const pet = this.petStore.observe(p);
+      if (pet) this.post({ type: 'pets', pets: this.petStore.pets(), hatched: pet.id });
+    });
+  }
 
   /* ---- public, for commands --------------------------------------- */
 
@@ -43,6 +59,21 @@ export class ClaudeDeck {
     this.post({ type: 'sidePanels', on: this.sidePanels() });
   }
 
+  /** `starbit.claude.leftRail` changed. */
+  pushLeftRail(): void {
+    this.post({ type: 'leftRail', rail: this.leftRail() });
+  }
+
+  /** `starbit.promptTemplates` changed. */
+  pushTemplates(): void {
+    this.post({ type: 'templates', items: readTemplates() });
+  }
+
+  /** `starbit.plan.file` changed: watch the new glob and re-scan. */
+  restartPlans(): void {
+    if (this.plansStarted) this.plans.start();
+  }
+
   selfTest(): Promise<string> {
     const config = vscode.workspace.getConfiguration('starbit');
     return this.manager.selfTest(config.get<string>('claudePath', ''), this.cwd(), this.clientApp());
@@ -53,6 +84,8 @@ export class ClaudeDeck {
     this.starting.clear();
     this.waiting.clear();
     this.setBadge(0);
+    this.plans.dispose();
+    this.plansStarted = false; // a re-shown view starts watching again on `ready`
   }
 
   /* ---- helpers ------------------------------------------------------ */
@@ -87,6 +120,11 @@ export class ClaudeDeck {
 
   private sidePanels(): boolean {
     return vscode.workspace.getConfiguration('starbit').get<boolean>('claude.sidePanels', true);
+  }
+
+  private leftRail(): LeftRail {
+    const r = vscode.workspace.getConfiguration('starbit').get<string>('claude.leftRail', 'roadmap');
+    return r === 'stats' ? 'stats' : 'roadmap';
   }
 
   private rails(): RailsState {
@@ -129,8 +167,18 @@ export class ClaudeDeck {
           model: config.get<string>('claude.model', ''),
           resumable: this.resumable(),
           sidePanels: this.sidePanels(),
-          rails: this.rails()
+          rails: this.rails(),
+          leftRail: this.leftRail(),
+          templates: readTemplates(),
+          plan: this.plans.current() ?? null,
+          pets: this.petStore.pets()
         });
+        // first load starts the watcher (it posts once scanned); a reload re-scans
+        if (this.plansStarted) void this.plans.refresh();
+        else {
+          this.plansStarted = true;
+          this.plans.start();
+        }
         break;
       }
 
@@ -267,6 +315,33 @@ export class ClaudeDeck {
         break;
       }
 
+      case 'setLeftRail':
+        // saved where the user has it: a workspace value wins over the global one
+        void config.update(
+          'claude.leftRail',
+          msg.rail === 'stats' ? 'stats' : 'roadmap',
+          config.inspect('claude.leftRail')?.workspaceValue !== undefined
+            ? vscode.ConfigurationTarget.Workspace
+            : vscode.ConfigurationTarget.Global
+        );
+        break;
+
+      case 'planPick':
+        await this.plans.pick(msg.rel);
+        break;
+
+      case 'planRefresh':
+        await this.plans.refresh();
+        break;
+
+      case 'petName':
+        this.post({ type: 'pets', pets: this.petStore.rename(msg.id, String(msg.name || '')) });
+        break;
+
+      case 'petRelease':
+        this.post({ type: 'pets', pets: this.petStore.release(msg.id) });
+        break;
+
       case 'setTheme':
         void config.update('theme', msg.theme === 'dark' ? 'dark' : 'light', vscode.ConfigurationTarget.Global);
         break;
@@ -309,6 +384,9 @@ export class ClaudeDeck {
     <button class="stopBtn key key-stop" title="Stop the current turn" disabled>
       <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><rect x="3" y="3" width="10" height="10" rx="2.2" fill="currentColor"/></svg>
     </button>
+    <button class="yardBtn key key-yard" title="Pet yard — pets earned by finishing plans" aria-label="Open the pet yard">
+      <svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><ellipse cx="8" cy="10.6" rx="3.3" ry="2.7" fill="currentColor"/><ellipse cx="3.3" cy="7.2" rx="1.45" ry="1.8" fill="currentColor"/><ellipse cx="12.7" cy="7.2" rx="1.45" ry="1.8" fill="currentColor"/><ellipse cx="5.9" cy="4.1" rx="1.45" ry="1.9" fill="currentColor"/><ellipse cx="10.1" cy="4.1" rx="1.45" ry="1.9" fill="currentColor"/></svg>
+    </button>
     <button class="themeBtn key" title="Switch light / dark theme">
       <svg class="ico-sun" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><circle cx="8" cy="8" r="3.1" fill="currentColor"/><path d="M8 1.2v1.9M8 12.9v1.9M1.2 8h1.9M12.9 8h1.9M3.2 3.2l1.3 1.3M11.5 11.5l1.3 1.3M12.8 3.2l-1.3 1.3M4.5 11.5l-1.3 1.3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
       <svg class="ico-moon" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M13.2 9.6A5.6 5.6 0 0 1 6.4 2.8a5.6 5.6 0 1 0 6.8 6.8z" fill="currentColor"/></svg>
@@ -316,12 +394,16 @@ export class ClaudeDeck {
   </header>
 
   <main class="tray">
-    <aside class="rail rail-stats" aria-label="Session stats" hidden></aside>
+    <aside class="rail rail-stats" aria-label="Session stats or plan roadmap" hidden></aside>
     <div class="stage"></div>
     <aside class="rail rail-term" aria-label="Terminal" hidden></aside>
     <div class="composer">
-      <textarea class="composer-input" rows="1" placeholder="ask claude…" spellcheck="false"></textarea>
-      <button class="sendBtn key key-claude" title="Send (Enter)">send</button>
+      <div class="tpl-part" hidden></div>
+      <div class="composer-row">
+        <div class="tpl-keys" role="group" aria-label="Prompt templates"></div>
+        <textarea class="composer-input" rows="1" placeholder="ask claude…" spellcheck="false"></textarea>
+        <button class="sendBtn key key-claude" title="Send (Enter)">send</button>
+      </div>
     </div>
     <div class="pop" hidden></div>
   </main>`;

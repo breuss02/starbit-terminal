@@ -11,8 +11,14 @@ import type {
 } from '@anthropic-ai/claude-agent-sdk' with { 'resolution-mode': 'import' };
 
 import type { HistoryEntry } from './transcript';
+import type { PlanPayload } from './plan';
+import type { PromptTemplate } from './templates';
+import type { Pet } from './pets';
 
 export type Theme = 'light' | 'dark';
+
+/** What the left rail shows (`starbit.claude.leftRail`). */
+export type LeftRail = 'roadmap' | 'stats';
 
 /* ---- webview → extension ------------------------------------------- */
 
@@ -28,7 +34,12 @@ export type InboundMsg =
   | { type: 'setTheme'; theme: Theme }
   | { type: 'openFile'; path: string }
   | { type: 'dropFile'; id: string; name: string; data: string }
-  | { type: 'rails'; stats: boolean; termPx: number };
+  | { type: 'rails'; stats: boolean; termPx: number }
+  | { type: 'setLeftRail'; rail: LeftRail }
+  | { type: 'planPick'; rel?: string }
+  | { type: 'planRefresh' }
+  | { type: 'petName'; id: string; name: string }
+  | { type: 'petRelease'; id: string };
 
 /* ---- extension → webview ------------------------------------------- */
 
@@ -67,6 +78,10 @@ export type OutboundMsg =
       resumable: ResumableSession[];
       sidePanels: boolean;
       rails: RailsState;
+      leftRail: LeftRail;
+      templates: PromptTemplate[];
+      plan: PlanPayload | null;
+      pets: Pet[];
     }
   | { type: 'sdk'; id: string; msg: SDKMessage }
   | {
@@ -89,5 +104,10 @@ export type OutboundMsg =
   | { type: 'spawnError'; id: string; message: string }
   | { type: 'setTheme'; theme: Theme }
   | { type: 'sidePanels'; on: boolean }
+  | { type: 'leftRail'; rail: LeftRail }
+  | { type: 'templates'; items: PromptTemplate[] }
+  | ({ type: 'plan' } & PlanPayload)
+  /** the yard; `hatched` = the id of a pet just earned (show its hatching) */
+  | { type: 'pets'; pets: Pet[]; hatched?: string }
   | { type: 'newSession' }
   | { type: 'stopSession' };

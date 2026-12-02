@@ -56,6 +56,9 @@ export function activate(context: vscode.ExtensionContext): void {
       if (e.affectsConfiguration('starbit.theme')) panel.setTheme(readTheme());
       if (e.affectsConfiguration('starbit.commandBits')) panel.terminal.pushBits();
       if (e.affectsConfiguration('starbit.claude.sidePanels')) panel.claude.pushSidePanels();
+      if (e.affectsConfiguration('starbit.claude.leftRail')) panel.claude.pushLeftRail();
+      if (e.affectsConfiguration('starbit.promptTemplates')) panel.claude.pushTemplates();
+      if (e.affectsConfiguration('starbit.plan.file')) panel.claude.restartPlans();
     }),
 
     // a reload or disable does not always dispose the view first
