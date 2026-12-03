@@ -968,7 +968,9 @@ body[data-theme="dark"] .composer {
 .composer.blocked { opacity: 0.6; }
 .composer-input {
   flex: 1 1 auto;
-  min-width: 0;
+  /* never squeezed to nothing by the ✦ keys + send (a 0px box read as a
+     vanished composer in narrow panels) */
+  min-width: 72px;
   resize: none;
   border: 0;
   outline: none;
@@ -1035,6 +1037,11 @@ body[data-theme="dark"] .composer {
   .tpl-key { padding: 0 6px; }
   .tpl-key-label { display: none; }
 }
+/* narrower still: the keys get a line of their own above the text */
+@container composer (max-width: 340px) {
+  .composer-row { flex-wrap: wrap; row-gap: 6px; }
+  .tpl-keys { flex: 1 0 100%; padding-bottom: 0; }
+}
 
 /* the attached template: its own tinted section, ruled off from the typed text */
 .tpl-part {
@@ -1096,6 +1103,8 @@ body[data-theme="dark"] .composer {
   box-sizing: border-box;
   width: 100%;
   height: 160px;
+  /* dragged taller in a short panel it pushed the typing line off the bottom */
+  max-height: 35vh;
   margin-top: 6px;
   padding: 7px 9px;
   resize: vertical;
