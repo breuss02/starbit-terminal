@@ -2411,6 +2411,34 @@
   /* boot                                                               */
   /* ------------------------------------------------------------------ */
 
+  // The composer must always sit inside the viewport. If it doesn't (the
+  // panel came back from the terminal deck with the transcript run to the
+  // bottom and no composer), log the layout for diagnosis and lay the
+  // tray out from scratch.
+  function checkComposer(why) {
+    const r = composerEl.getBoundingClientRect();
+    if (!document.body.clientHeight || (r.height > 0 && r.bottom <= window.innerHeight + 1)) return;
+    const box = (n) => {
+      const b = n.getBoundingClientRect();
+      return Math.round(b.top) + '..' + Math.round(b.bottom) + ' (' + Math.round(b.height) + 'px)';
+    };
+    console.warn('[starbit] composer out of view (' + why + ')', {
+      viewport: window.innerWidth + 'x' + window.innerHeight,
+      scroll: [document.documentElement.scrollTop, document.body.scrollTop],
+      tray: box(trayEl) + ' ' + trayEl.className,
+      stage: box(stageEl),
+      composer: box(composerEl)
+    });
+    document.documentElement.scrollTop = 0;
+    document.body.scrollTop = 0;
+    trayEl.style.display = 'none';
+    void trayEl.offsetHeight; // force the tray out of layout…
+    trayEl.style.display = ''; // …and back in, fresh
+    layoutRails();
+    const s = active();
+    if (s) scrollDown(s, true);
+  }
+
   window.addEventListener('starbit:deck', (e) => {
     layoutRails();
     if (e.detail !== 'claude') return;
@@ -2418,7 +2446,12 @@
     autosize();
     const s = active();
     if (s) scrollDown(s);
-    inputEl.focus();
+    inputEl.focus({ preventScroll: true });
+    checkComposer('deck');
+    requestAnimationFrame(() => checkComposer('deck+1'));
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && StarBit.deck === 'claude') requestAnimationFrame(() => checkComposer('shown'));
   });
 
   vscode.postMessage({ type: 'ready' });

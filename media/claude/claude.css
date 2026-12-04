@@ -62,6 +62,10 @@
   flex-direction: column;
   flex: 1 1 auto;
   min-height: 0;
+  /* the stage only ever takes the space left over: its content (a long
+     transcript) must never size the tray, or it pushes the composer off
+     the bottom (seen after flipping to the terminal deck and back) */
+  contain: size;
 }
 
 .session {
@@ -1462,6 +1466,7 @@ body[data-theme="dark"] .app {
   min-width: 0;
   min-height: 0;
   overflow: hidden;
+  contain: size; /* same as .stage: the rails fill their cell, never size it */
   border-radius: 11px;
   background: linear-gradient(180deg, var(--paper-top) 0%, var(--paper-bot) 100%);
   border: 1px solid var(--paper-edge);
