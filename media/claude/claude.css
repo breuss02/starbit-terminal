@@ -950,8 +950,10 @@ body[data-theme="dark"] .ask {
   display: flex;
   flex-direction: column;
   min-width: 0;
-  container-type: inline-size;
-  container-name: composer;
+  /* NOT a size container (container-type): inside the tray, which flips
+     between flex and the rail grid, that made Chromium 132 drop the row's
+     layout box and the composer vanished. Its breakpoints are .narrow /
+     .tight classes set by fitComposer() in main.js. */
   border-radius: 12px;
   background: var(--plate);
   border: 1px solid var(--socket-edge);
@@ -1036,16 +1038,12 @@ body[data-theme="dark"] .composer {
   box-shadow: inset 0 0 0 2px var(--bit), 0 1px 0 var(--key-hard);
 }
 .tpl-key:disabled { opacity: 0.45; }
-/* a narrow composer keeps only the stars */
-@container composer (max-width: 460px) {
-  .tpl-key { padding: 0 6px; }
-  .tpl-key-label { display: none; }
-}
-/* narrower still: the keys get a line of their own above the text */
-@container composer (max-width: 340px) {
-  .composer-row { flex-wrap: wrap; row-gap: 6px; }
-  .tpl-keys { flex: 1 0 100%; padding-bottom: 0; }
-}
+/* a narrow composer (≤460px) keeps only the stars */
+.composer.narrow .tpl-key { padding: 0 6px; }
+.composer.narrow .tpl-key-label { display: none; }
+/* narrower still (≤340px): the keys get a line of their own above the text */
+.composer.tight .composer-row { flex-wrap: wrap; row-gap: 6px; }
+.composer.tight .tpl-keys { flex: 1 0 100%; padding-bottom: 0; }
 
 /* the attached template: its own tinted section, ruled off from the typed text */
 .tpl-part {

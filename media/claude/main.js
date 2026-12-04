@@ -2181,6 +2181,7 @@
       nextWide = w >= WIDE_MIN && left >= (collapsed.stats ? STRIP : RAIL_MIN);
       if (nextWide) railPx = Math.round(Math.max(RAIL_MIN, Math.min(RAIL_MAX, left, w - termCol - 2 * GAP - READING)));
     }
+    const flipped = nextRailed !== railed || nextWide !== wide;
     if (nextRailed !== railed) {
       railed = nextRailed;
       trayEl.classList.toggle('railed', railed);
@@ -2193,9 +2194,37 @@
       if (wide) renderStats();
     }
     applyRails();
+    if (flipped) healComposer('rails');
+  }
+
+  // The tray flips between a flex column and the rail grid. Chromium 132
+  // (VS Code 1.100) could drop the composer's children from layout on that
+  // flip while .composer was a CSS size container: the row kept display:flex
+  // but had no box, so the composer shrank to its 2px border and the
+  // transcript ran to the bottom until a reload. The container is gone (see
+  // fitComposer), but if the row ever loses its box again, re-attach it.
+  function healComposer(why) {
+    if (StarBit.deck !== 'claude' || !trayEl.offsetParent) return;
+    const row = composerEl.querySelector('.composer-row');
+    if (!row || row.getClientRects().length) return;
+    console.warn('[starbit] composer row lost its layout box (' + why + '), re-attaching', trayEl.className);
+    row.style.display = 'none';
+    void row.offsetHeight;
+    row.style.display = '';
   }
 
   if (typeof ResizeObserver === 'function') new ResizeObserver(layoutRails).observe(trayEl);
+
+  // The composer's narrow breakpoints as classes, not @container rules: a
+  // size container inside the flex/grid-flipping tray is what broke it.
+  function fitComposer() {
+    const w = composerEl.clientWidth;
+    if (!w) return; // hidden deck: keep the last fit
+    composerEl.classList.toggle('narrow', w <= 460);
+    composerEl.classList.toggle('tight', w <= 340);
+  }
+  if (typeof ResizeObserver === 'function') new ResizeObserver(fitComposer).observe(composerEl);
+  fitComposer();
 
   // drag the terminal's left edge to resize it; double-click for the default width
   const grip = el('div', 'rail-grip');
@@ -2411,34 +2440,6 @@
   /* boot                                                               */
   /* ------------------------------------------------------------------ */
 
-  // The composer must always sit inside the viewport. If it doesn't (the
-  // panel came back from the terminal deck with the transcript run to the
-  // bottom and no composer), log the layout for diagnosis and lay the
-  // tray out from scratch.
-  function checkComposer(why) {
-    const r = composerEl.getBoundingClientRect();
-    if (!document.body.clientHeight || (r.height > 0 && r.bottom <= window.innerHeight + 1)) return;
-    const box = (n) => {
-      const b = n.getBoundingClientRect();
-      return Math.round(b.top) + '..' + Math.round(b.bottom) + ' (' + Math.round(b.height) + 'px)';
-    };
-    console.warn('[starbit] composer out of view (' + why + ')', {
-      viewport: window.innerWidth + 'x' + window.innerHeight,
-      scroll: [document.documentElement.scrollTop, document.body.scrollTop],
-      tray: box(trayEl) + ' ' + trayEl.className,
-      stage: box(stageEl),
-      composer: box(composerEl)
-    });
-    document.documentElement.scrollTop = 0;
-    document.body.scrollTop = 0;
-    trayEl.style.display = 'none';
-    void trayEl.offsetHeight; // force the tray out of layout…
-    trayEl.style.display = ''; // …and back in, fresh
-    layoutRails();
-    const s = active();
-    if (s) scrollDown(s, true);
-  }
-
   window.addEventListener('starbit:deck', (e) => {
     layoutRails();
     if (e.detail !== 'claude') return;
@@ -2447,11 +2448,11 @@
     const s = active();
     if (s) scrollDown(s);
     inputEl.focus({ preventScroll: true });
-    checkComposer('deck');
-    requestAnimationFrame(() => checkComposer('deck+1'));
+    healComposer('deck');
+    requestAnimationFrame(() => healComposer('deck+1'));
   });
   document.addEventListener('visibilitychange', () => {
-    if (!document.hidden && StarBit.deck === 'claude') requestAnimationFrame(() => checkComposer('shown'));
+    if (!document.hidden && StarBit.deck === 'claude') requestAnimationFrame(() => healComposer('shown'));
   });
 
   vscode.postMessage({ type: 'ready' });
