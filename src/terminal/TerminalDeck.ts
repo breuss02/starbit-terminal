@@ -86,10 +86,27 @@ export class TerminalDeck {
   /** shell + last known cwd per pane, for resolving relative paths typed into the plate */
   private meta = new Map<string, { shell: string; cwd: string }>();
 
+  /** the pane last typed into */
+  private lastUsed = '';
+
   constructor(
     private readonly context: vscode.ExtensionContext,
     private readonly post: (message: object) => void
   ) {}
+
+  /** The open terminals, for MasterControlProgram. */
+  public linkTerminals(): object[] {
+    return Array.from(this.meta, ([terminal, m]) => ({ terminal, started_in: m.cwd, last_used: terminal === this.lastUsed }));
+  }
+
+  /** Run a command in one of them. The user has said yes to it in MasterControlProgram. */
+  public linkType(id: string, text: string): void {
+    const session = this.sessions.get(id);
+    if (!session) throw new Error('That terminal isn’t open any more.');
+    // eslint-disable-next-line no-control-regex
+    if (/[\x00-\x08\x0b-\x1f\x7f]/.test(text)) throw new Error('That has control characters in it, so it wasn’t typed.');
+    session.write(text + '\r');
+  }
 
   public restartFocused(): void {
     this.post({ type: 'restartFocused' });
@@ -122,6 +139,7 @@ export class TerminalDeck {
         this.spawnSession(msg.id, msg.cols, msg.rows, msg.plain === true);
         break;
       case 'data':
+        this.lastUsed = msg.id;
         this.sessions.get(msg.id)?.write(msg.data);
         break;
       case 'resize':

@@ -8,6 +8,7 @@ import * as vscode from 'vscode';
 import { TerminalDeck } from './terminal/TerminalDeck';
 import { ClaudeDeck } from './claude/ClaudeDeck';
 import { readTheme } from './openFile';
+import { MasterControlLink } from './masterControl';
 
 export type DeckName = 'term' | 'claude';
 const DECK_KEY = 'starbit.deck';
@@ -18,14 +19,53 @@ export class StarBitViewProvider implements vscode.WebviewViewProvider {
   private view?: vscode.WebviewView;
   readonly terminal: TerminalDeck;
   readonly claude: ClaudeDeck;
+  private readonly link: MasterControlLink;
+  private readonly linkItem: vscode.StatusBarItem;
 
   constructor(private readonly context: vscode.ExtensionContext) {
     this.terminal = new TerminalDeck(context, (m) => this.post('term', m));
     this.claude = new ClaudeDeck(
       context,
       (m) => this.post('claude', m),
-      (n) => this.setBadge(n)
+      (n) => this.setBadge(n),
+      { ask: (a) => this.link.ask(a), askDone: (id, outcome) => this.link.askDone(id, outcome) }
     );
+    this.link = new MasterControlLink({
+      name: () => vscode.workspace.name ?? 'no folder',
+      asks: () => this.claude.linkAsks(),
+      look: () => ({ sessions: this.claude.linkSessions(), terminals: this.terminal.linkTerminals() }),
+      onAnswer: (id, a) => this.claude.linkAnswer(id, a),
+      onSend: (session, text) => this.claude.linkSend(session, text),
+      onType: (terminal, text) => this.terminal.linkType(terminal, text),
+      onState: () => this.drawLink()
+    });
+    this.linkItem = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right);
+    this.linkItem.command = 'starbit.masterControl.toggle';
+    context.subscriptions.push(this.linkItem);
+  }
+
+  /* ---- MasterControlProgram ----------------------------------------- */
+
+  /** Connect while the panel is alive and `starbit.masterControl` is on. */
+  updateLink(): void {
+    if (this.view && vscode.workspace.getConfiguration('starbit').get<boolean>('masterControl', true)) this.link.start();
+    else this.link.stop();
+    this.drawLink();
+  }
+
+  private drawLink(): void {
+    const on = vscode.workspace.getConfiguration('starbit').get<boolean>('masterControl', true);
+    if (!this.view || process.platform !== 'darwin') {
+      this.linkItem.hide();
+      return;
+    }
+    this.linkItem.text = (this.link.connected ? '$(plug)' : on ? '$(debug-disconnect)' : '$(circle-slash)') + ' Master Control';
+    this.linkItem.tooltip = this.link.connected
+      ? 'Connected: Claude’s prompts are asked in MasterControlProgram too. Click to turn off.'
+      : on
+        ? 'MasterControlProgram isn’t running. StarBit connects when it is. Click to turn off.'
+        : 'Turned off. Click to let MasterControlProgram ask Claude’s prompts too.';
+    this.linkItem.show();
   }
 
   /* ---- public ------------------------------------------------------- */
@@ -43,6 +83,7 @@ export class StarBitViewProvider implements vscode.WebviewViewProvider {
   dispose(): void {
     this.terminal.dispose();
     this.claude.dispose();
+    this.link.stop();
   }
 
   /* ---- view lifecycle ---------------------------------------------- */
@@ -59,6 +100,7 @@ export class StarBitViewProvider implements vscode.WebviewViewProvider {
     };
 
     webviewView.webview.html = this.renderHtml(webviewView.webview);
+    this.updateLink();
 
     webviewView.webview.onDidReceiveMessage((msg: { type: string; via?: string; deck?: string }) => {
       if (msg.type === 'deck') {
@@ -72,6 +114,7 @@ export class StarBitViewProvider implements vscode.WebviewViewProvider {
     webviewView.onDidDispose(() => {
       this.view = undefined; // first: disposing the decks clears the badge, which needs a live view
       this.dispose();
+      this.updateLink();
     });
   }
 

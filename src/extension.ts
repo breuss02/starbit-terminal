@@ -49,6 +49,11 @@ export function activate(context: vscode.ExtensionContext): void {
       );
     }),
 
+    vscode.commands.registerCommand('starbit.masterControl.toggle', () => {
+      const config = vscode.workspace.getConfiguration('starbit');
+      return config.update('masterControl', !config.get<boolean>('masterControl', true), vscode.ConfigurationTarget.Global);
+    }),
+
     // one theme setting, pushed to both decks whenever it changes; the command
     // bits go to the terminal deck and the side-rails switch to the Claude deck
     // (all are editable in settings.json too)
@@ -58,6 +63,7 @@ export function activate(context: vscode.ExtensionContext): void {
       if (e.affectsConfiguration('starbit.claude.sidePanels')) panel.claude.pushSidePanels();
       if (e.affectsConfiguration('starbit.claude.leftRail')) panel.claude.pushLeftRail();
       if (e.affectsConfiguration('starbit.promptTemplates')) panel.claude.pushTemplates();
+      if (e.affectsConfiguration('starbit.masterControl')) panel.updateLink();
       if (e.affectsConfiguration('starbit.plan.file')) panel.claude.restartPlans();
     }),
 

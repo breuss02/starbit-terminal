@@ -94,6 +94,10 @@ export type OutboundMsg =
     }
   | { type: 'ask'; ask: AskPayload }
   | { type: 'askCancelled'; id: string; toolUseID: string }
+  /** answered from MasterControlProgram: close the card */
+  | { type: 'askAnswered'; id: string; toolUseID: string; ok: boolean; label: string; mode?: PermissionMode }
+  /** a message sent from MasterControlProgram: show it as if it was typed here */
+  | { type: 'sent'; id: string; text: string }
   | { type: 'resumable'; items: ResumableSession[] }
   | { type: 'dropped'; id: string; path: string }
   | { type: 'history'; id: string; items: HistoryEntry[] }

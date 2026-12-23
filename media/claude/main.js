@@ -1178,6 +1178,20 @@
     updateChrome();
   }
 
+  // answered from MasterControlProgram; the extension has already told Claude
+  function onAskAnswered(s, msg) {
+    const card = s.asks.get(msg.toolUseID);
+    if (!card) return;
+    card.classList.add('done');
+    card.classList.remove('denying');
+    card.appendChild(el('div', 'ask-done ' + (msg.ok ? 'ok' : 'no'), (msg.ok ? '✓ ' : '✗ ') + msg.label));
+    s.asks.delete(msg.toolUseID);
+    s.needs = Math.max(0, s.needs - 1);
+    if (msg.mode) s.mode = msg.mode;
+    renderTabs();
+    updateChrome();
+  }
+
   // the process is gone: nothing is listening to its open prompt cards any more
   function cancelAsks(s) {
     for (const t of Array.from(s.asks.keys())) onAskCancelled(s.id, t);
@@ -1542,12 +1556,17 @@
       Stats.reset(s.stats);
       s.todos = [];
     }
+    vscode.postMessage({ type: 'send', id: s.id, text });
+    showSent(s, text);
+  }
+
+  // a turn is on its way to Claude, typed here or sent from MasterControlProgram
+  function showSent(s, text) {
     addYou(s, text);
     s.lastSent = text;
     s.running = true;
     Stats.begin(s.stats);
     statsChanged(s, 'full');
-    vscode.postMessage({ type: 'send', id: s.id, text });
     scrollDown(s, true);
     renderTabs();
     updateChrome();
@@ -2334,6 +2353,12 @@
         break;
       case 'askCancelled':
         onAskCancelled(msg.id, msg.toolUseID);
+        break;
+      case 'askAnswered':
+        if (s) onAskAnswered(s, msg);
+        break;
+      case 'sent':
+        if (s) showSent(s, msg.text);
         break;
       case 'history':
         if (s) {

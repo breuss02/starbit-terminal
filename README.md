@@ -244,9 +244,23 @@ Or set `starbit.theme` to `light` / `dark` directly.
 | `starbit.claude.leftRail` | `roadmap` | What the left rail shows: `roadmap` (the plan overworld) or `stats` (session stats). |
 | `starbit.plan.file` | `Plan-*.md` | Where plans live: a glob relative to the workspace root (`docs/plans/*.md`, `PLAN.md`, …). Set it per repo in that repo's `.vscode/settings.json`. |
 | `starbit.promptTemplates` | `[]` | Composer template keys: `{ label, text \| file, color }` objects. Empty = the built-in plan + build templates. |
+| `starbit.masterControl` | `true` | Connect to MasterControlProgram while it runs (macOS). Also the **Master Control** key in the status bar. |
 
 When Claude Code exits you drop back into your shell — type `claude` to
 start it again, or use the ✦ deck.
+
+## Master Control
+
+With MasterControlProgram running on the same Mac, prompts from the ✦ deck are
+asked there as well: on a card over whatever you are doing, and out loud. Answer
+in either place and the other closes. A reply that ends in a question is asked
+there too, and your answer is sent as the next message. You can also ask it to
+send a message to a session, or to run a command in a terminal, which it checks
+with you first.
+
+It connects by itself through a socket only your account can open, and nothing
+leaves the Mac. A `claude` you start yourself inside a terminal pane isn't
+connected, only the ✦ deck.
 
 ## Fonts
 

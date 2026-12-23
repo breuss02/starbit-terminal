@@ -10,18 +10,36 @@ import { openFileLink, readTheme, saveDrop } from '../openFile';
 import { PlanWatcher } from './plan';
 import { readTemplates } from './templates';
 import { PetStore } from './pets';
-import type { InboundMsg, LeftRail, OutboundMsg, RailsState, ResumableSession } from './protocol';
-import type { PermissionMode } from '@anthropic-ai/claude-agent-sdk' with { 'resolution-mode': 'import' };
+import type { LinkAnswer, LinkAsk } from '../masterControl';
+import type { AskPayload, InboundMsg, LeftRail, OutboundMsg, RailsState, ResumableSession } from './protocol';
+import type { PermissionMode, PermissionResult } from '@anthropic-ai/claude-agent-sdk' with { 'resolution-mode': 'import' };
 
 const RESUME_KEY = 'starbit.claude.sessions';
 const MAX_RESUMABLE = 6;
 const RAILS_KEY = 'starbit.railsCollapsed';
+/** What MasterControlProgram can ask about: prompts, and replies that end in a question. */
+export interface DeckLink {
+  ask(ask: LinkAsk): void;
+  askDone(id: string, outcome: string): void;
+}
+
+interface SessionInfo {
+  title: string;
+  busy: boolean;
+  last: string;
+  /** id of the question its last reply ended with, while nobody has answered */
+  question?: string;
+}
+
 const MODES: PermissionMode[] = ['default', 'acceptEdits', 'plan'];
 
 export class ClaudeDeck {
   private readonly manager = new SessionManager();
-  /** toolUseID → session id, for prompts waiting on the user (drives the panel badge). */
-  private readonly waiting = new Map<string, string>();
+  /** toolUseID → the prompt, for prompts waiting on the user (drives the panel badge). */
+  private readonly waiting = new Map<string, AskPayload>();
+  /** What MasterControlProgram is told about each session. */
+  private readonly info = new Map<string, SessionInfo>();
+  private questions = 0;
   /** Sockets whose process is still starting → prompts sent meanwhile (flushed once it is up). */
   private readonly starting = new Map<string, string[]>();
   /** The plan file the roadmap rail draws (started on the webview's first `ready`). */
@@ -33,7 +51,8 @@ export class ClaudeDeck {
   constructor(
     private readonly context: vscode.ExtensionContext,
     private readonly post: (message: OutboundMsg) => void,
-    private readonly setBadge: (n: number) => void
+    private readonly setBadge: (n: number) => void,
+    private readonly link: DeckLink
   ) {
     this.petStore = new PetStore(context);
     this.plans = new PlanWatcher(context, (p) => {
@@ -82,8 +101,7 @@ export class ClaudeDeck {
   dispose(): void {
     this.manager.killAll();
     this.starting.clear();
-    this.waiting.clear();
-    this.setBadge(0);
+    this.forgetAll();
     this.plans.dispose();
     this.plansStarted = false; // a re-shown view starts watching again on `ready`
   }
@@ -101,10 +119,142 @@ export class ClaudeDeck {
   /** Drop a session's waiting prompts. A killed session posts nothing more (not even
       sessionEnded), so kill/re-create must clear its prompts here or the badge sticks. */
   private forget(id: string): void {
-    for (const [t, sid] of Array.from(this.waiting)) {
-      if (sid === id) this.waiting.delete(t);
+    for (const [t, ask] of Array.from(this.waiting)) {
+      if (ask.id === id) this.settled(t, 'cancelled');
     }
+    this.dropQuestion(id);
+    this.info.delete(id);
     this.updateBadge();
+  }
+
+  private forgetAll(): void {
+    for (const id of new Set([...this.info.keys(), ...Array.from(this.waiting.values(), (a) => a.id)])) this.forget(id);
+    this.updateBadge();
+  }
+
+  private settled(toolUseID: string, outcome: string): void {
+    if (this.waiting.delete(toolUseID)) this.link.askDone(toolUseID, outcome);
+  }
+
+  /* ---- MasterControlProgram ----------------------------------------- */
+
+  /** Everything waiting on the user, for when it connects. */
+  linkAsks(): LinkAsk[] {
+    const out = Array.from(this.waiting.values(), (a) => this.linkAsk(a));
+    for (const s of this.info.values()) if (s.question) out.push(this.linkQuestion(s));
+    return out;
+  }
+
+  private linkAsk(a: AskPayload): LinkAsk {
+    return {
+      id: a.toolUseID,
+      tool: a.tool,
+      input: a.input,
+      suggestions: a.suggestions,
+      title: this.info.get(a.id)?.title ?? ''
+    };
+  }
+
+  /** A reply that ends in a question, asked like one of Claude's own. */
+  private linkQuestion(s: SessionInfo): LinkAsk {
+    const question = s.last.trim().split(/\n\s*\n/).pop()!.slice(-600);
+    return {
+      id: s.question!,
+      tool: 'AskUserQuestion',
+      input: { questions: [{ header: 'Claude is waiting', question, options: [] }] },
+      suggestions: [],
+      title: s.title
+    };
+  }
+
+  private dropQuestion(id: string): void {
+    const s = this.info.get(id);
+    if (!s?.question) return;
+    this.link.askDone(s.question, 'answered in StarBit');
+    s.question = undefined;
+  }
+
+  linkSessions(): object[] {
+    return Array.from(this.info, ([session, s]) => ({
+      session,
+      title: s.title || 'new session',
+      state: this.waitsFor(session) ? 'waiting for an answer' : s.busy ? 'working' : 'ready',
+      last_reply: s.last.slice(-1500)
+    }));
+  }
+
+  private waitsFor(id: string): boolean {
+    return Array.from(this.waiting.values()).some((a) => a.id === id);
+  }
+
+  linkSend(id: string, text: string): void {
+    if (!this.info.has(id)) throw new Error('That Claude session isn’t open any more.');
+    if (this.waitsFor(id)) throw new Error('That session is waiting for an answer to its prompt first.');
+    this.sendTurn(id, text);
+    this.post({ type: 'sent', id, text });
+  }
+
+  linkAnswer(toolUseID: string, a: LinkAnswer): void {
+    const values = Object.values(a.answers ?? {}).map((v) => (Array.isArray(v) ? v.join(', ') : String(v)));
+
+    for (const [id, s] of this.info) {
+      if (s.question !== toolUseID) continue;
+      s.question = undefined;
+      if (a.allow && values[0]) this.linkSend(id, values[0]);
+      return;
+    }
+
+    const ask = this.waiting.get(toolUseID);
+    const session = ask && this.manager.get(ask.id);
+    if (!ask || !session) return; // answered here a moment earlier
+    let result: PermissionResult;
+    let label: string;
+    let mode: PermissionMode | undefined;
+    if (!a.allow) {
+      result = { behavior: 'deny', message: a.message || 'The user declined this action.' };
+      label = 'denied';
+    } else if (ask.tool === 'AskUserQuestion') {
+      result = { behavior: 'allow', updatedInput: { questions: ask.input.questions, answers: a.answers ?? {} } };
+      label = values.join(' · ');
+    } else {
+      result = { behavior: 'allow' };
+      label = 'allowed';
+      if (a.remember && ask.suggestions.length) {
+        result.updatedPermissions = ask.suggestions.map((u) => ({ ...u, destination: 'session' as const }));
+        label = 'allowed for this session';
+      }
+      if (ask.tool === 'ExitPlanMode') mode = 'default'; // as "approve, ask before edits" does here
+    }
+    if (!session.answer(toolUseID, result)) return;
+    if (mode) void session.setMode(mode).catch(() => undefined);
+    this.waiting.delete(toolUseID);
+    this.updateBadge();
+    this.post({ type: 'askAnswered', id: ask.id, toolUseID, ok: a.allow, label: label + ' from Master Control', mode });
+  }
+
+  /** One user turn, typed here or sent from MasterControlProgram. */
+  private sendTurn(id: string, text: string): void {
+    this.dropQuestion(id);
+    const s = this.info.get(id);
+    if (s) {
+      s.busy = true;
+      if (!s.title) s.title = text.replace(/\s+/g, ' ').slice(0, 80);
+    }
+    // typed before the process is up (the first SDK load can take a moment): hold it
+    const queue = this.starting.get(id);
+    if (queue) queue.push(text);
+    else this.manager.get(id)?.send(text);
+  }
+
+  private turnEnded(id: string, reply: string, ok: boolean): void {
+    const s = this.info.get(id);
+    if (!s) return;
+    s.busy = false;
+    s.last = reply;
+    this.dropQuestion(id);
+    if (!ok || !/\?[\s*_"'”’)]*$/.test(reply)) return;
+    s.question = `question-${++this.questions}`;
+    this.link.ask(this.linkQuestion(s));
   }
 
   /** settings.json is hand-editable: fall back to `default` for anything unknown. */
@@ -155,8 +305,7 @@ export class ClaudeDeck {
         // Webview (re)loaded — any surviving sessions are orphans.
         this.manager.killAll();
         this.starting.clear();
-        this.waiting.clear();
-        this.updateBadge();
+        this.forgetAll();
         // warm the lookup (a login-shell run) so the first session starts sooner
         resolveClaude(config.get<string>('claudePath', '')).catch(() => undefined);
         this.post({
@@ -185,6 +334,7 @@ export class ClaudeDeck {
       case 'create': {
         const id = msg.id;
         this.forget(id); // a re-created socket starts with no prompts
+        this.info.set(id, { title: this.resumable().find((r) => r.id === msg.resume)?.title ?? '', busy: false, last: '' });
         const queue: string[] = [];
         this.starting.set(id, queue);
         // resuming: show the old transcript right away (the SDK does not replay it)
@@ -210,8 +360,16 @@ export class ClaudeDeck {
             model: config.get<string>('claude.model', ''),
             debug: config.get<boolean>('claude.debug', false),
             post: (m) => {
-              if (m.type === 'ask') this.waiting.set(m.ask.toolUseID, id);
-              if (m.type === 'askCancelled') this.waiting.delete(m.toolUseID);
+              if (m.type === 'ask') {
+                this.waiting.set(m.ask.toolUseID, m.ask);
+                this.link.ask(this.linkAsk(m.ask));
+              }
+              if (m.type === 'askCancelled') this.settled(m.toolUseID, 'cancelled');
+              if (m.type === 'sdk' && m.msg.type === 'result') {
+                const r = m.msg;
+                if (r.subtype === 'success') this.turnEnded(id, r.result, !r.is_error);
+                else this.turnEnded(id, '', false);
+              }
               if (m.type === 'sessionEnded') this.forget(id);
               else this.updateBadge();
               this.post(m);
@@ -271,18 +429,14 @@ export class ClaudeDeck {
         break;
       }
 
-      case 'send': {
-        // typed before the process is up (the first SDK load can take a moment): hold it
-        const queue = this.starting.get(msg.id);
-        if (queue) queue.push(msg.text);
-        else this.manager.get(msg.id)?.send(msg.text);
+      case 'send':
+        this.sendTurn(msg.id, msg.text);
         break;
-      }
 
       case 'answer': {
         const s = this.manager.get(msg.id);
         if (s?.answer(msg.toolUseID, msg.result)) {
-          this.waiting.delete(msg.toolUseID);
+          this.settled(msg.toolUseID, 'answered in StarBit');
           this.updateBadge();
         }
         break;
