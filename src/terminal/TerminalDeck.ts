@@ -8,6 +8,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { openFileLink, saveDrop, shellQuote } from '../openFile';
 import { PaneViews } from './PaneViews';
+import { PANEL, type Clients } from '../clients';
 
 // node-pty is a native module. If it hasn't been rebuilt against VS Code's
 // Electron version, require() throws — catch it so the extension still loads
@@ -25,12 +26,16 @@ type IPty = import('node-pty').IPty;
 
 interface ReadyMsg { type: 'ready'; }
 /** `plain`: skip starbit.autoCommand (the Claude deck's rail — no `claude` inside Claude). */
-/** `label`: the pane's name on the tab strip, such as 2 or 2b. */
-interface CreateMsg { type: 'create'; id: string; cols: number; rows: number; plain?: boolean; label?: string; }
+/** `label`: the pane's name on the tab strip, such as 2 or 2b. `slot`: its tab's socket. */
+interface CreateMsg { type: 'create'; id: string; cols: number; rows: number; plain?: boolean; label?: string; slot?: number; }
 interface DataMsg { type: 'data'; id: string; data: string; }
 interface ResizeMsg { type: 'resize'; id: string; cols: number; rows: number; }
 interface KillMsg { type: 'kill'; id: string; }
 interface RestartMsg { type: 'restart'; id: string; cols: number; rows: number; plain?: boolean; }
+/** Clicked in there: size the shell for that view. */
+interface TakeMsg { type: 'take'; id: string; }
+/** The pane in front, so a copy of the panel opens on the same one. */
+interface ActiveMsg { type: 'active'; id: string; }
 interface SetThemeMsg { type: 'setTheme'; theme: 'light' | 'dark'; }
 interface OpenExternalMsg { type: 'openExternal'; url: string; }
 /** `cwd`: the pane's folder, so relative paths resolve where they were printed. */
@@ -41,7 +46,8 @@ interface SetBitsMsg { type: 'setBits'; bits: unknown; }
 interface CdMsg { type: 'cd'; id: string; path: string; from?: string; }
 export type TerminalInboundMsg =
   | ReadyMsg | CreateMsg | DataMsg | ResizeMsg | KillMsg | RestartMsg | SetThemeMsg
-  | OpenExternalMsg | OpenFileMsg | DropFileMsg | SetBitsMsg | CdMsg;
+  | OpenExternalMsg | OpenFileMsg | DropFileMsg | SetBitsMsg | CdMsg
+  | TakeMsg | ActiveMsg;
 
 /** A command bit: a coloured ✦ key on the bar that types a command into the focused terminal. */
 export interface CommandBit { label: string; command: string; color: string; }
@@ -87,7 +93,10 @@ export class TerminalDeck {
   private sessions = new Map<string, IPty>();
   /** shell + last known cwd per pane, for resolving relative paths typed into the plate */
   private meta = new Map<string, { shell: string; cwd: string }>();
-  private labels = new Map<string, string>();
+  /** the open panes, also when their shell has ended. No slot: the Claude deck's rail */
+  private layout = new Map<string, { label: string; slot?: number; ended?: number; error?: string }>();
+  /** the pane in front in the panel */
+  private active = '';
   /** the same panes shown on MasterControlProgram's desk */
   public readonly views: PaneViews;
 
@@ -96,8 +105,8 @@ export class TerminalDeck {
 
   constructor(
     private readonly context: vscode.ExtensionContext,
-    private readonly post: (message: object) => void,
-    toView: (view: string, message: object) => void
+    private readonly clients: Clients,
+    toTile: (view: string, message: object) => void
   ) {
     this.views = new PaneViews({
       write: (id, data) => {
@@ -105,9 +114,50 @@ export class TerminalDeck {
         this.sessions.get(id)?.write(data);
       },
       resize: (id, cols, rows) => this.resize(id, cols, rows),
-      toPanel: post,
-      toView
+      toPanel: (m) => clients.to(PANEL, m),
+      toView: (view, m) => {
+        const at = view.indexOf('/');
+        if (at < 0) toTile(view, m);
+        else {
+          // one pane in a copy of the panel
+          const type = (m as { type: string }).type;
+          clients.to(view.slice(0, at), { ...m, type: type === 'gone' ? 'closed' : type, id: view.slice(at + 1) });
+        }
+      }
     });
+  }
+
+  private post(message: object): void {
+    this.clients.others('', message);
+    this.clients.to(PANEL, message);
+  }
+
+  /* ---- copies of the panel ---- */
+
+  /** A copy has opened: show it the panes there are. */
+  private catchUp(copy: string): void {
+    this.clients.to(copy, this.bits());
+    const panes = Array.from(this.layout).filter(([, l]) => l.slot !== undefined);
+    this.clients.to(copy, { type: 'adopt', panes: panes.map(([id, l]) => ({ id, slot: l.slot })), active: this.active });
+    for (const [id] of panes) this.show(copy, id);
+  }
+
+  /** Show a pane that is already running to one more view. */
+  private show(client: string, id: string): void {
+    const meta = this.meta.get(id);
+    if (meta) this.clients.to(client, { type: 'started', id, ...meta });
+    if (client === PANEL) {
+      const now = this.views.now(id);
+      if (now) this.clients.to(PANEL, { type: 'attached', id, ...now });
+    } else if (this.views.now(id)) this.views.attach(`${client}/${id}`, id);
+    const l = this.layout.get(id);
+    if (l?.ended !== undefined) this.clients.to(client, { type: 'exited', id, code: l.ended });
+    if (l?.error) this.clients.to(client, { type: 'spawnError', id, message: l.error });
+  }
+
+  /** A copy has closed. The shells stay. */
+  public copyGone(copy: string): void {
+    for (const id of this.layout.keys()) this.views.detach(`${copy}/${id}`);
   }
 
   private resize(id: string, cols: number, rows: number): void {
@@ -122,7 +172,7 @@ export class TerminalDeck {
   public linkTerminals(): object[] {
     return Array.from(this.meta, ([terminal, m]) => ({
       terminal,
-      label: this.labels.get(terminal) ?? '',
+      label: this.layout.get(terminal)?.label ?? '',
       started_in: m.cwd,
       last_used: terminal === this.lastUsed
     }));
@@ -138,22 +188,32 @@ export class TerminalDeck {
   }
 
   public restartFocused(): void {
-    this.post({ type: 'restartFocused' });
+    this.clients.to(PANEL, { type: 'restartFocused' });
   }
 
   /** Send the saved command bits to the webview (on boot and whenever the setting changes). */
   public pushBits(): void {
+    this.post(this.bits());
+  }
+
+  private bits(): object {
     const raw = vscode.workspace.getConfiguration('starbit').get<unknown>('commandBits', []);
-    this.post({ type: 'bits', bits: sanitizeBits(raw) });
+    return { type: 'bits', bits: sanitizeBits(raw) };
   }
 
   public dispose(): void {
     this.killAll();
   }
 
-  public handle(msg: TerminalInboundMsg): void {
+  /** `from`: which view of the panel sent it. */
+  public handle(msg: TerminalInboundMsg, from = PANEL): void {
+    const view = `${from}/${'id' in msg ? msg.id : ''}`; // its pane there, when it is a copy
     switch (msg.type) {
       case 'ready':
+        if (from !== PANEL) {
+          this.catchUp(from);
+          break;
+        }
         // Webview (re)loaded — any surviving sessions are orphans.
         this.killAll();
         this.pushBits();
@@ -165,27 +225,50 @@ export class TerminalDeck {
           .update('commandBits', sanitizeBits(msg.bits), vscode.ConfigurationTarget.Global);
         break;
       case 'create':
-        this.labels.set(msg.id, String(msg.label ?? ''));
+        if (this.layout.has(msg.id)) {
+          this.show(from, msg.id); // the rail, already open in another view
+          break;
+        }
+        this.layout.set(msg.id, { label: String(msg.label ?? ''), slot: msg.slot });
+        if (msg.slot !== undefined) this.clients.others(from, { type: 'opened', id: msg.id, slot: msg.slot });
         this.spawnSession(msg.id, msg.cols, msg.rows, msg.plain === true);
+        for (const copy of this.clients.copies()) {
+          if (this.views.now(msg.id) && (copy === from || msg.slot !== undefined)) this.views.attach(`${copy}/${msg.id}`, msg.id);
+        }
+        if (from !== PANEL) this.sizeFor(view, msg);
         break;
       case 'data':
+        if (from !== PANEL) {
+          this.views.fromView(view, { ...msg });
+          break;
+        }
         if (!this.views.fromPanel(msg.id, msg.data)) break;
         this.lastUsed = msg.id;
         this.sessions.get(msg.id)?.write(msg.data);
         break;
       case 'resize':
-        this.views.panelResized(msg.id, msg.cols, msg.rows);
+        if (from !== PANEL) this.views.fromView(view, { ...msg });
+        else this.views.panelResized(msg.id, msg.cols, msg.rows);
+        break;
+      case 'take':
+        if (from !== PANEL) this.views.fromView(view, { ...msg });
+        else this.views.panelTakes(msg.id);
+        break;
+      case 'active':
+        if (from === PANEL) this.active = msg.id;
         break;
       case 'kill':
         this.killSession(msg.id);
         this.views.closed(msg.id);
-        this.labels.delete(msg.id);
+        this.layout.delete(msg.id);
+        this.clients.others(from, { type: 'closed', id: msg.id });
         break;
       case 'restart':
         this.killSession(msg.id);
-        this.post({ type: 'clear', id: msg.id });
+        this.clients.to(PANEL, { type: 'clear', id: msg.id });
         this.views.tell(msg.id, { type: 'clear' });
         this.spawnSession(msg.id, msg.cols, msg.rows, msg.plain === true);
+        if (from !== PANEL) this.sizeFor(view, msg);
         break;
       case 'setTheme':
         void vscode.workspace
@@ -242,6 +325,12 @@ export class TerminalDeck {
     }
   }
 
+  /** Started from a copy, so it has that copy's size. */
+  private sizeFor(view: string, size: { cols: number; rows: number }): void {
+    this.views.fromView(view, { type: 'resize', cols: size.cols, rows: size.rows });
+    this.views.fromView(view, { type: 'take' });
+  }
+
   private cwd(): string {
     return vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? os.homedir();
   }
@@ -265,8 +354,8 @@ export class TerminalDeck {
       this.killSession(id);
     }
     // also the panes whose shell had already ended
-    for (const id of Array.from(this.labels.keys())) this.views.closed(id);
-    this.labels.clear();
+    for (const id of Array.from(this.layout.keys())) this.views.closed(id);
+    this.layout.clear();
   }
 
   private spawnSession(id: string, cols: number, rows: number, plain = false): void {
@@ -274,15 +363,19 @@ export class TerminalDeck {
       return;
     }
 
+    const pane = this.layout.get(id);
+    if (pane) pane.ended = pane.error = undefined;
+    const failed = (message: string) => {
+      if (pane) pane.error = message;
+      this.post({ type: 'spawnError', id, message });
+    };
+
     if (!pty) {
-      this.post({
-        type: 'spawnError',
-        id,
-        message:
-          'node-pty could not be loaded. It probably needs to be rebuilt for ' +
+      failed(
+        'node-pty could not be loaded. It probably needs to be rebuilt for ' +
           "VS Code's Electron version — see the README (npx @electron/rebuild " +
           '-v <electron-version> -f -w node-pty).\n\nDetails: ' + ptyLoadError
-      });
+      );
       return;
     }
 
@@ -308,7 +401,7 @@ export class TerminalDeck {
       this.views.opened(id, cols, rows);
 
       session.onData((data) => {
-        this.post({ type: 'output', id, data });
+        this.clients.to(PANEL, { type: 'output', id, data });
         if (this.sessions.get(id) === session) this.views.output(id, data);
       });
       session.onExit(({ exitCode }) => {
@@ -316,7 +409,8 @@ export class TerminalDeck {
         if (this.sessions.get(id) === session) {
           this.sessions.delete(id);
           this.meta.delete(id);
-          this.post({ type: 'exited', id, code: exitCode });
+          if (pane) pane.ended = exitCode;
+          this.clients.to(PANEL, { type: 'exited', id, code: exitCode });
           this.views.tell(id, { type: 'exited', code: exitCode });
         }
       });
@@ -329,13 +423,7 @@ export class TerminalDeck {
         }, 350);
       }
     } catch (err: unknown) {
-      this.post({
-        type: 'spawnError',
-        id,
-        message:
-          `Could not start "${shell}": ` +
-          (err instanceof Error ? err.message : String(err))
-      });
+      failed(`Could not start "${shell}": ` + (err instanceof Error ? err.message : String(err)));
     }
   }
 

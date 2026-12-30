@@ -10,6 +10,8 @@ import { openFileLink, readTheme, saveDrop } from '../openFile';
 import { PlanWatcher } from './plan';
 import { readTemplates } from './templates';
 import { PetStore } from './pets';
+import { PANEL, type Clients } from '../clients';
+import { SessionLog, slim } from './SessionLog';
 import type { LinkAnswer, LinkAsk } from '../masterControl';
 import type { AskPayload, InboundMsg, LeftRail, OutboundMsg, RailsState, ResumableSession } from './protocol';
 import type { PermissionMode, PermissionResult } from '@anthropic-ai/claude-agent-sdk' with { 'resolution-mode': 'import' };
@@ -44,13 +46,17 @@ export class ClaudeDeck {
   private readonly starting = new Map<string, string[]>();
   /** The plan file the roadmap rail draws (started on the webview's first `ready`). */
   private readonly plans: PlanWatcher;
+  /** What each session has shown, for a copy of the panel to catch up from. */
+  private readonly log = new SessionLog();
+  /** the session in front in the panel */
+  private active = '';
   private plansStarted = false;
   /** Pets earned by finishing plans (the pet yard). */
   private readonly petStore: PetStore;
 
   constructor(
     private readonly context: vscode.ExtensionContext,
-    private readonly post: (message: OutboundMsg) => void,
+    private readonly clients: Clients,
     private readonly setBadge: (n: number) => void,
     private readonly link: DeckLink
   ) {
@@ -63,14 +69,35 @@ export class ClaudeDeck {
     });
   }
 
+  /** To every view of the panel. */
+  private post(message: OutboundMsg): void {
+    this.clients.to(PANEL, message);
+    this.done(PANEL, message);
+  }
+
+  /** Something the view `from` has already drawn: tell the others, and note it for later ones. */
+  private done(from: string, message: OutboundMsg): void {
+    const small = slim(message);
+    this.log.record(small);
+    this.clients.others(from, small);
+  }
+
+  /** A copy has opened: show it the sessions there are, and what they have shown. */
+  private catchUp(copy: string): void {
+    const sessions = this.log.list();
+    this.clients.to(copy, { ...this.boot(), sessions, active: this.active });
+    for (const s of sessions) for (const m of this.log.messages(s.id)) this.clients.to(copy, m);
+    this.clients.to(copy, { type: 'caughtUp' });
+  }
+
   /* ---- public, for commands --------------------------------------- */
 
   newSession(): void {
-    this.post({ type: 'newSession' });
+    this.clients.to(PANEL, { type: 'newSession' });
   }
 
   stopSession(): void {
-    this.post({ type: 'stopSession' });
+    this.clients.to(PANEL, { type: 'stopSession' });
   }
 
   /** `starbit.claude.sidePanels` changed: show or hide the side rails (stats + terminal). */
@@ -102,6 +129,7 @@ export class ClaudeDeck {
     this.manager.killAll();
     this.starting.clear();
     this.forgetAll();
+    this.log.clear();
     this.plans.dispose();
     this.plansStarted = false; // a re-shown view starts watching again on `ready`
   }
@@ -191,7 +219,7 @@ export class ClaudeDeck {
     if (!this.info.has(id)) throw new Error('That Claude session isn’t open any more.');
     if (this.waitsFor(id)) throw new Error('That session is waiting for an answer to its prompt first.');
     this.sendTurn(id, text);
-    this.post({ type: 'sent', id, text });
+    this.post({ type: 'sent', id, text, at: Date.now() });
   }
 
   linkAnswer(toolUseID: string, a: LinkAnswer): void {
@@ -295,33 +323,43 @@ export class ClaudeDeck {
     this.post({ type: 'resumable', items });
   }
 
+  private boot(): Extract<OutboundMsg, { type: 'boot' }> {
+    return {
+      type: 'boot',
+      theme: readTheme(),
+      cwd: this.cwd(),
+      defaultMode: this.defaultMode(),
+      model: vscode.workspace.getConfiguration('starbit').get<string>('claude.model', ''),
+      resumable: this.resumable(),
+      sidePanels: this.sidePanels(),
+      rails: this.rails(),
+      leftRail: this.leftRail(),
+      templates: readTemplates(),
+      plan: this.plans.current() ?? null,
+      pets: this.petStore.pets()
+    };
+  }
+
   /* ---- message routing --------------------------------------------- */
 
-  async handle(msg: InboundMsg): Promise<void> {
+  /** `from`: which view of the panel sent it. */
+  async handle(msg: InboundMsg, from = PANEL): Promise<void> {
     const config = vscode.workspace.getConfiguration('starbit');
 
     switch (msg.type) {
       case 'ready': {
+        if (from !== PANEL) {
+          this.catchUp(from);
+          break;
+        }
         // Webview (re)loaded — any surviving sessions are orphans.
         this.manager.killAll();
         this.starting.clear();
         this.forgetAll();
+        this.log.clear();
         // warm the lookup (a login-shell run) so the first session starts sooner
         resolveClaude(config.get<string>('claudePath', '')).catch(() => undefined);
-        this.post({
-          type: 'boot',
-          theme: readTheme(),
-          cwd: this.cwd(),
-          defaultMode: this.defaultMode(),
-          model: config.get<string>('claude.model', ''),
-          resumable: this.resumable(),
-          sidePanels: this.sidePanels(),
-          rails: this.rails(),
-          leftRail: this.leftRail(),
-          templates: readTemplates(),
-          plan: this.plans.current() ?? null,
-          pets: this.petStore.pets()
-        });
+        this.clients.to(PANEL, this.boot());
         // first load starts the watcher (it posts once scanned); a reload re-scans
         if (this.plansStarted) void this.plans.refresh();
         else {
@@ -335,6 +373,8 @@ export class ClaudeDeck {
         const id = msg.id;
         this.forget(id); // a re-created socket starts with no prompts
         this.info.set(id, { title: this.resumable().find((r) => r.id === msg.resume)?.title ?? '', busy: false, last: '' });
+        this.log.start(id, msg.slot, msg.resume);
+        this.clients.others(from, { type: 'opened', id, slot: msg.slot, resume: msg.resume });
         const queue: string[] = [];
         this.starting.set(id, queue);
         // resuming: show the old transcript right away (the SDK does not replay it)
@@ -431,6 +471,7 @@ export class ClaudeDeck {
 
       case 'send':
         this.sendTurn(msg.id, msg.text);
+        this.done(from, { type: 'sent', id: msg.id, text: msg.text, at: Date.now() });
         break;
 
       case 'answer': {
@@ -438,6 +479,8 @@ export class ClaudeDeck {
         if (s?.answer(msg.toolUseID, msg.result)) {
           this.settled(msg.toolUseID, 'answered in StarBit');
           this.updateBadge();
+          const ok = msg.ok ?? msg.result.behavior === 'allow';
+          this.done(from, { type: 'askAnswered', id: msg.id, toolUseID: msg.toolUseID, ok, label: msg.label ?? 'answered' });
         }
         break;
       }
@@ -448,19 +491,29 @@ export class ClaudeDeck {
 
       case 'setMode':
         void this.manager.get(msg.id)?.setMode(msg.mode).catch(() => undefined);
+        this.done(from, { type: 'mode', id: msg.id, mode: msg.mode });
         break;
 
       case 'setModel':
         void this.manager.get(msg.id)?.setModel(msg.model).catch(() => undefined);
+        this.done(from, { type: 'model', id: msg.id, model: msg.model });
         break;
 
       case 'kill':
         this.starting.delete(msg.id);
         this.manager.kill(msg.id);
         this.forget(msg.id);
+        if (msg.restart) break;
+        this.log.end(msg.id);
+        this.clients.others(from, { type: 'closed', id: msg.id });
+        break;
+
+      case 'active':
+        if (from === PANEL) this.active = msg.id;
         break;
 
       case 'rails': {
+        if (from !== PANEL) break; // it has a size of its own
         const px = Number(msg.termPx);
         void this.context.globalState.update(RAILS_KEY, {
           stats: msg.stats === true,
@@ -509,7 +562,7 @@ export class ClaudeDeck {
       case 'dropFile': {
         try {
           const file = saveDrop(this.context, msg.name, msg.data);
-          this.post({ type: 'dropped', id: msg.id, path: file });
+          this.clients.to(from, { type: 'dropped', id: msg.id, path: file });
         } catch (err: unknown) {
           void vscode.window.showWarningMessage(
             'StarBit: could not save dropped file: ' + (err instanceof Error ? err.message : String(err))

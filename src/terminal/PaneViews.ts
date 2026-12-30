@@ -90,6 +90,18 @@ export class PaneViews {
     else this.d.toPanel({ type: 'size', id, ...p.size });
   }
 
+  /** It was clicked in there, so it gets the panel's size. */
+  panelTakes(id: string): void {
+    const p = this.panes.get(id);
+    if (p) this.give(id, p, PANEL);
+  }
+
+  /** What a view needs to catch up, or undefined if there is no such pane. */
+  now(id: string): (Size & { history: string }) | undefined {
+    const p = this.panes.get(id);
+    return p && { ...p.size, history: p.history };
+  }
+
   /* ---- the views ---- */
 
   attach(view: string, id: string): void {
@@ -122,6 +134,7 @@ export class PaneViews {
     } else if (m.type === 'resize') {
       v.size = sizeOf(m) ?? v.size;
       if (p.owner === view && v.size) this.setSize(v.id, p, v.size);
+      else this.d.toView(view, { type: 'size', ...p.size });
     } else if (m.type === 'take') this.give(v.id, p, view);
   }
 
