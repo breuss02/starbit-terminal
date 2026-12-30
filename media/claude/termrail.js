@@ -56,6 +56,7 @@
     let shell = '';
     let cwd = '';
     let visible = false;
+    let quiet = false; // drawing old output
 
     function setWhere(text, title) {
       sub.textContent = text;
@@ -90,7 +91,10 @@
       term.open(host);
       fit.fit();
 
-      term.onData((data) => vscode.postMessage({ type: 'data', id: ID, data }));
+      term.onData((data) => {
+        if (!quiet) vscode.postMessage({ type: 'data', id: ID, data });
+      });
+      host.addEventListener('mousedown', () => vscode.postMessage({ type: 'take', id: ID }));
       // shells that announce their directory (OSC 7) keep the folder label live
       if (term.parser && typeof term.parser.registerOscHandler === 'function') {
         term.parser.registerOscHandler(7, (data) => {
@@ -151,6 +155,16 @@
           break;
         case 'size': // sized for Master Control's desk, or back to ours
           term.resize(msg.cols, msg.rows);
+          break;
+        case 'attached': // it was already open in another view of the panel
+          quiet = true;
+          term.reset();
+          term.resize(msg.cols, msg.rows);
+          term.write(msg.history, () => {
+            quiet = false;
+            term.scrollToBottom();
+            refit();
+          });
           break;
         case 'started':
           shell = String(msg.shell || '').split(/[\\/]/).pop();

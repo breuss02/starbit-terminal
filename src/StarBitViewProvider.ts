@@ -4,11 +4,13 @@
    namespaced with `via: 'term' | 'claude'` in both directions. Messages
    without `via` (theme, deck switching) are broadcast. */
 
+import { execFile } from 'child_process';
 import * as vscode from 'vscode';
 import { TerminalDeck } from './terminal/TerminalDeck';
 import { ClaudeDeck } from './claude/ClaudeDeck';
 import { readTheme } from './openFile';
 import { MasterControlLink } from './masterControl';
+import { PANEL, type Clients } from './clients';
 
 export type DeckName = 'term' | 'claude';
 const DECK_KEY = 'starbit.deck';
@@ -19,18 +21,20 @@ export class StarBitViewProvider implements vscode.WebviewViewProvider {
   private view?: vscode.WebviewView;
   readonly terminal: TerminalDeck;
   readonly claude: ClaudeDeck;
+  /** copies of the panel on MasterControlProgram's desk */
+  private readonly copies = new Set<string>();
   private readonly link: MasterControlLink;
   private readonly linkItem: vscode.StatusBarItem;
 
   constructor(private readonly context: vscode.ExtensionContext) {
     this.terminal = new TerminalDeck(
       context,
-      (m) => this.post('term', m),
+      this.clients('term'),
       (view, m) => this.link.view(view, m)
     );
     this.claude = new ClaudeDeck(
       context,
-      (m) => this.post('claude', m),
+      this.clients('claude'),
       (n) => this.setBadge(n),
       { ask: (a) => this.link.ask(a), askDone: (id, outcome) => this.link.askDone(id, outcome) }
     );
@@ -43,10 +47,22 @@ export class StarBitViewProvider implements vscode.WebviewViewProvider {
       onType: (terminal, text) => this.terminal.linkType(terminal, text),
       terminals: () => this.terminal.linkTerminals(),
       onAttach: (view, id) => this.terminal.views.attach(view, id),
-      onDetach: (view) => this.terminal.views.detach(view),
-      onInput: (view, m) => this.terminal.views.fromView(view, m),
+      onMirror: (view) => {
+        if (!/^\w+$/.test(view)) throw new Error('That isn’t a name for a view.');
+        this.copies.add(view);
+        const html = this.renderHtml((...parts) => parts.join('/'), "'self'", view);
+        return { html, root: this.context.extensionUri.fsPath };
+      },
+      onDetach: (view) => (this.copies.has(view) ? this.dropCopy(view) : this.terminal.views.detach(view)),
+      onInput: (view, m) => {
+        if (this.copies.has(view)) void this.fromCopy(view, m as never);
+        else this.terminal.views.fromView(view, m);
+      },
       onState: (connected) => {
-        if (!connected) this.terminal.views.detachAll();
+        if (!connected) {
+          this.copies.clear();
+          this.terminal.views.detachAll();
+        }
         this.drawLink();
       }
     });
@@ -79,15 +95,59 @@ export class StarBitViewProvider implements vscode.WebviewViewProvider {
     this.linkItem.show();
   }
 
+  /* ---- copies of the panel ------------------------------------------ */
+
+  private clients(via: DeckName): Clients {
+    const to = (client: string, m: object) => {
+      if (client === PANEL) void this.view?.webview.postMessage({ ...m, via });
+      else if (this.copies.has(client)) this.link.view(client, { ...m, via });
+    };
+    return {
+      to,
+      others: (client, m) => {
+        for (const c of [PANEL, ...this.copies]) if (c !== client) to(c, m);
+      },
+      copies: () => [...this.copies]
+    };
+  }
+
+  private dropCopy(view: string): void {
+    this.copies.delete(view);
+    this.terminal.copyGone(view);
+  }
+
+  /** The same messages the panel sends, from a copy of it. */
+  private async fromCopy(view: string, msg: { type: string; via?: string }): Promise<void> {
+    try {
+      // these show something in VS Code, which is behind the desk
+      if (msg.type === 'openFile' || msg.type === 'planPick') await this.comeForward();
+      if (msg.via === 'term') this.terminal.handle(msg as never, view);
+      else if (msg.via === 'claude') await this.claude.handle(msg as never, view);
+    } catch (err) {
+      console.error('[starbit]', err);
+    }
+  }
+
+  private comeForward(): Promise<void> {
+    const app = /^.*?\.app(?=\/)/.exec(vscode.env.appRoot)?.[0];
+    if (!app || process.platform !== 'darwin') return Promise.resolve();
+    // with what this window has open, macOS brings this window and not another one
+    const { workspaceFile, workspaceFolders } = vscode.workspace;
+    const open = workspaceFile ?? (workspaceFolders?.length === 1 ? workspaceFolders[0].uri : undefined);
+    const args = ['-a', app, ...(open?.scheme === 'file' ? [open.fsPath] : [])];
+    return new Promise((done) => execFile('/usr/bin/open', args, () => setTimeout(done, 400)));
+  }
+
   /* ---- public ------------------------------------------------------- */
 
   showDeck(name: DeckName): void {
     void this.context.workspaceState.update(DECK_KEY, name);
-    this.broadcast({ type: 'showDeck', deck: name });
+    void this.view?.webview.postMessage({ type: 'showDeck', deck: name });
   }
 
   setTheme(theme: 'light' | 'dark'): void {
-    this.broadcast({ type: 'setTheme', theme });
+    void this.view?.webview.postMessage({ type: 'setTheme', theme });
+    for (const c of this.copies) this.link.view(c, { type: 'setTheme', theme });
   }
 
   /** Kill every shell and Claude process (view disposed, or the extension deactivating). */
@@ -110,13 +170,24 @@ export class StarBitViewProvider implements vscode.WebviewViewProvider {
       ]
     };
 
-    webviewView.webview.html = this.renderHtml(webviewView.webview);
+    const { webview } = webviewView;
+    webview.html = this.renderHtml(
+      (...parts) => webview.asWebviewUri(vscode.Uri.joinPath(this.context.extensionUri, ...parts)).toString(),
+      webview.cspSource
+    );
     this.updateLink();
 
     webviewView.webview.onDidReceiveMessage((msg: { type: string; via?: string; deck?: string }) => {
       if (msg.type === 'deck') {
         void this.context.workspaceState.update(DECK_KEY, msg.deck === 'claude' ? 'claude' : 'term');
         return;
+      }
+      if (msg.type === 'ready' && msg.via === 'term') {
+        // the panel starts over with new sessions, so its copies have to as well
+        for (const c of [...this.copies]) {
+          this.link.view(c, { type: 'gone' });
+          this.dropCopy(c);
+        }
       }
       if (msg.via === 'term') this.terminal.handle(msg as never);
       else if (msg.via === 'claude') this.claude.handle(msg as never).catch((e) => console.error('[starbit]', e));
@@ -129,14 +200,6 @@ export class StarBitViewProvider implements vscode.WebviewViewProvider {
     });
   }
 
-  private post(via: DeckName, message: object): void {
-    void this.view?.webview.postMessage({ ...message, via });
-  }
-
-  private broadcast(message: object): void {
-    void this.view?.webview.postMessage(message);
-  }
-
   private setBadge(n: number): void {
     if (!this.view) return;
     this.view.badge = n
@@ -146,10 +209,8 @@ export class StarBitViewProvider implements vscode.WebviewViewProvider {
 
   /* ---- html --------------------------------------------------------- */
 
-  private renderHtml(webview: vscode.Webview): string {
-    const uri = (...parts: string[]) =>
-      webview.asWebviewUri(vscode.Uri.joinPath(this.context.extensionUri, ...parts));
-
+  /** `source`: where its files come from, for the content policy. `copy`: its id, if it isn't the panel. */
+  private renderHtml(uri: (...parts: string[]) => string, source: string, copy = PANEL): string {
     const config = vscode.workspace.getConfiguration('starbit');
     const theme = readTheme();
     const fontFamily = String(config.get<string>('fontFamily', 'monospace'));
@@ -158,10 +219,10 @@ export class StarBitViewProvider implements vscode.WebviewViewProvider {
 
     const csp = [
       "default-src 'none'",
-      `style-src ${webview.cspSource} 'unsafe-inline'`,
-      `script-src ${webview.cspSource}`,
-      `font-src ${webview.cspSource}`,
-      `img-src ${webview.cspSource} data:`
+      `style-src ${source} 'unsafe-inline'`,
+      `script-src ${source}`,
+      `font-src ${source}`,
+      `img-src ${source} data:`
     ].join('; ');
 
     const switchHtml = /* html */ `
@@ -182,6 +243,7 @@ export class StarBitViewProvider implements vscode.WebviewViewProvider {
   <link rel="stylesheet" href="${uri('media', 'claude', 'claude.css')}" />
 </head>
 <body data-theme="${theme}"
+      data-copy="${copy}"
       data-deck="${deck}"
       data-font-family='${fontFamily.replace(/&/g, '&amp;').replace(/'/g, '&#39;')}'
       data-font-size="${fontSize}">
@@ -194,7 +256,7 @@ ${this.terminal.bodyHtml(switchHtml)}
 ${this.claude.bodyHtml(switchHtml)}
   </section>
 
-  <script src="${uri('node_modules', '@xterm', 'xterm', 'lib', 'xterm.js')}"></script>
+${copy ? `  <script src="${uri('media', 'mirror.js')}"></script>\n` : ''}  <script src="${uri('node_modules', '@xterm', 'xterm', 'lib', 'xterm.js')}"></script>
   <script src="${uri('node_modules', '@xterm', 'addon-fit', 'lib', 'addon-fit.js')}"></script>
   <script src="${uri('node_modules', '@xterm', 'addon-web-links', 'lib', 'addon-web-links.js')}"></script>
   <script src="${uri('media', 'shared.js')}"></script>

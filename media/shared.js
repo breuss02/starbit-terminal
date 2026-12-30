@@ -16,6 +16,10 @@
   }
 
   window.StarBit = {
+    /** '' in VS Code. In a copy of the panel, on MasterControlProgram's desk, its id. */
+    copy: document.body.dataset.copy || '',
+    /** Copies number their own panes and sessions, so the numbers need the copy's id. */
+    newId: (letter, n) => letter + (document.body.dataset.copy ? document.body.dataset.copy + '-' : '') + n,
     /** A postMessage facade that stamps every message with the deck name. */
     client(via) {
       return { postMessage: (m) => api.postMessage({ ...m, via }) };

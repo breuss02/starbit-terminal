@@ -172,8 +172,9 @@
   /* panes                                                              */
   /* ------------------------------------------------------------------ */
 
-  function createPane(tab) {
-    const id = 'p' + ++paneCounter;
+  // known: the id of a pane that is already running, opened in another view of the panel
+  function createPane(tab, known) {
+    const id = known || StarBit.newId('p', ++paneCounter);
     // its name on Master Control's desk: the tab's number, with a letter for a split
     const label = tab.label + ['', 'b', 'c'][tab.panes.length];
 
@@ -220,11 +221,13 @@
     term.open(host);
     fit.fit();
 
-    const pane = { id, tab, paneEl, term, fit, ro: null, alive: false, ended: false, info: '', shell: '', cwd: '' };
+    const pane = { id, tab, paneEl, term, fit, ro: null, alive: false, ended: false, info: '', shell: '', cwd: '', quiet: false };
     panesById.set(id, pane);
     tab.panes.push(pane);
 
-    term.onData((data) => vscode.postMessage({ type: 'data', id, data }));
+    term.onData((data) => {
+      if (!pane.quiet) vscode.postMessage({ type: 'data', id, data });
+    });
     // shells that announce their directory (OSC 7, e.g. fish or a precmd hook)
     // keep the path plate live as the user cds around
     if (term.parser && typeof term.parser.registerOscHandler === 'function') {
@@ -249,7 +252,10 @@
     });
     pane.ro.observe(host);
 
-    paneEl.addEventListener('mousedown', () => setFocus(id));
+    paneEl.addEventListener('mousedown', () => {
+      setFocus(id);
+      vscode.postMessage({ type: 'take', id }); // it may have another view's size
+    });
     term.textarea?.addEventListener('focus', () => setFocus(id, false));
 
     // drag & drop: files from the OS or the Explorer land as paths in the shell
@@ -272,13 +278,13 @@
       });
     });
 
-    vscode.postMessage({ type: 'create', id, label, cols: term.cols, rows: term.rows });
+    if (!known) vscode.postMessage({ type: 'create', id, label, slot: tab.slot, cols: term.cols, rows: term.rows });
     return pane;
   }
 
   // kill the shell and tear the pane down (its tab's bookkeeping is the caller's)
-  function disposePane(p) {
-    vscode.postMessage({ type: 'kill', id: p.id });
+  function disposePane(p, gone) {
+    if (!gone) vscode.postMessage({ type: 'kill', id: p.id });
     if (p.ro) p.ro.disconnect();
     p.term.dispose();
     p.paneEl.remove();
@@ -286,19 +292,20 @@
     pendingRuns.delete(p.id);
   }
 
-  function closePane(id) {
+  // gone: it was closed in another view of the panel
+  function closePane(id, gone) {
     const pane = panesById.get(id);
     if (!pane) return;
-    disposePane(pane);
+    disposePane(pane, gone);
 
     const tab = pane.tab;
     tab.panes = tab.panes.filter((p) => p.id !== id);
 
     if (tab.panes.length === 0) {
-      closeTab(tab.id, /*panesAlreadyClosed*/ true);
+      closeTab(tab.id, /*panesAlreadyClosed*/ true, gone);
     } else {
       refit(tab);
-      setFocus(tab.panes[tab.panes.length - 1].id);
+      if (!gone || focusedPaneId === id) setFocus(tab.panes[tab.panes.length - 1].id, !gone);
       // the pane count badge and the split key's enabled state live in the
       // tab strip — without this, splitting to 3 and closing one left the
       // split key stuck disabled
@@ -313,6 +320,7 @@
       p.paneEl.classList.toggle('focused', p.id === id);
     }
     const pane = panesById.get(id);
+    vscode.postMessage({ type: 'active', id });
     if (takeDomFocus) pane.term.focus();
     statusText.textContent = pane.info;
   }
@@ -338,7 +346,8 @@
     return -1;
   }
 
-  function createTab(slot) {
+  // known: the id of its first pane, if that is already running
+  function createTab(slot, known) {
     if (slot === undefined || tabs.some((t) => t.slot === slot)) {
       slot = freeSlot();
     }
@@ -352,12 +361,13 @@
     const tab = { id, slot, label: String(slot + 1), viewEl, panes: [] };
     tabs.push(tab);
 
-    createPane(tab);
-    activateTab(id); // focuses the pane and renders the strip (with the wake pulse)
+    createPane(tab, known);
+    if (known && activeTabId) renderTabs(); // opened elsewhere: stay where you are
+    else activateTab(id); // focuses the pane and renders the strip (with the wake pulse)
     return tab;
   }
 
-  function closeTab(id, panesAlreadyClosed = false) {
+  function closeTab(id, panesAlreadyClosed = false, gone = false) {
     const idx = tabs.findIndex((t) => t.id === id);
     if (idx === -1) return;
     const tab = tabs[idx];
@@ -369,8 +379,9 @@
     tabs.splice(idx, 1);
 
     if (tabs.length === 0) {
-      createTab(); // never leave the tray empty
-      return;
+      activeTabId = null;
+      if (!gone) createTab(); // never leave the tray empty
+      return; // closed elsewhere: that view opens the new one
     }
     if (activeTabId === id) activateTab(tabs[Math.max(0, idx - 1)].id);
     else renderTabs();
@@ -776,6 +787,16 @@
     if (!cwdInput.classList.contains('busy')) closeCwd(false);
   });
 
+  // a pane that another view of the panel opened, in the tab it is in there
+  function adoptPane(id, slot) {
+    if (panesById.has(id)) return;
+    const tab = tabs.find((t) => t.slot === slot);
+    if (!tab) return void createTab(slot, id);
+    createPane(tab, id);
+    refit(tab);
+    renderTabs();
+  }
+
   /* ------------------------------------------------------------------ */
   /* messages from the extension                                        */
   /* ------------------------------------------------------------------ */
@@ -788,8 +809,39 @@
         pane?.term.write(msg.data);
         break;
       case 'size':
-        // it is being typed into on Master Control's desk, or was until now
+        // it is being typed into in another view, or was until now
         pane?.term.resize(msg.cols, msg.rows);
+        break;
+      case 'attached':
+        // what it printed before this view opened. Old output can ask the
+        // terminal things that were answered long ago, so say nothing back
+        if (pane) {
+          pane.quiet = true;
+          pane.term.reset();
+          pane.term.resize(msg.cols, msg.rows);
+          pane.term.write(msg.history, () => {
+            pane.quiet = false;
+            pane.term.scrollToBottom();
+            refit(pane.tab);
+          });
+        }
+        break;
+      case 'adopt': {
+        // a copy of the panel: the terminals there are already
+        for (const p of msg.panes) adoptPane(p.id, p.slot);
+        const front = panesById.get(msg.active) || panesById.values().next().value;
+        if (!front) createTab();
+        else {
+          activateTab(front.tab.id);
+          setFocus(front.id, StarBit.deck === 'term');
+        }
+        break;
+      }
+      case 'opened':
+        adoptPane(msg.id, msg.slot);
+        break;
+      case 'closed':
+        closePane(msg.id, true);
         break;
       case 'started':
         if (pane) {
@@ -885,5 +937,5 @@
   });
 
   vscode.postMessage({ type: 'ready' });
-  createTab();
+  if (!StarBit.copy) createTab(); // a copy is told which there are ('adopt')
 })();

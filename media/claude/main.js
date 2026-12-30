@@ -146,17 +146,18 @@
     return -1;
   }
 
-  function createSession(slot) {
+  // known: { id, resume } of a session that another view of the panel started
+  function createSession(slot, known) {
     if (slot === undefined || sessions.some((s) => s.slot === slot)) slot = freeSlot();
     if (slot === -1) return null;
 
-    const id = 's' + ++seq;
+    const id = known ? known.id : StarBit.newId('s', ++seq);
     const root = el('div', 'session');
     const card = el('div', 'card');
     const transcript = el('div', 'transcript');
     const empty = el('div', 'blank');
     empty.appendChild(el('span', 'star', '✦'));
-    empty.appendChild(document.createTextNode('starting claude…'));
+    empty.appendChild(document.createTextNode(known && known.resume ? 'resuming session…' : 'starting claude…'));
     card.appendChild(transcript);
     card.appendChild(empty);
     root.appendChild(card);
@@ -190,7 +191,7 @@
       commands: [],
       models: [],
       pin: true,
-      resumeId: null,
+      resumeId: (known && known.resume) || null,
       compact: null, // the compaction card in progress (or the last one)
       retry: null, // the api_retry note in progress
       lastSwitch: null, // { to, at } — dedupes the CLI's echo of our own model change
@@ -210,21 +211,23 @@
     }
     sessions.push(s);
 
-    vscode.postMessage({ type: 'create', id });
-    activateSession(id);
+    if (!known) vscode.postMessage({ type: 'create', id, slot });
+    if (known && active()) renderTabs(); // started elsewhere: stay where you are
+    else activateSession(id);
     return s;
   }
 
-  function closeSession(id) {
+  // gone: it was closed in another view of the panel
+  function closeSession(id, gone) {
     const idx = sessions.findIndex((s) => s.id === id);
     if (idx === -1) return;
     const s = sessions[idx];
-    vscode.postMessage({ type: 'kill', id });
+    if (!gone) vscode.postMessage({ type: 'kill', id });
     if (s.ro) s.ro.disconnect();
     s.root.remove();
     sessions.splice(idx, 1);
     if (sessions.length === 0) {
-      createSession();
+      if (!gone) createSession(); // closed elsewhere: that view starts the new one
       return;
     }
     if (activeId === id) activateSession(sessions[Math.max(0, idx - 1)].id);
@@ -235,6 +238,7 @@
     const prev = active();
     if (prev) prev.draft = inputEl.value;
     activeId = id;
+    vscode.postMessage({ type: 'active', id });
     for (const s of sessions) s.root.classList.toggle('active', s.id === id);
     const s = active();
     if (s) {
@@ -1135,7 +1139,7 @@
 
   function finishAsk(s, ask, card, result, label, ok) {
     if (card.classList.contains('done')) return;
-    vscode.postMessage({ type: 'answer', id: s.id, toolUseID: ask.toolUseID, result });
+    vscode.postMessage({ type: 'answer', id: s.id, toolUseID: ask.toolUseID, result, label, ok });
     card.classList.add('done');
     card.classList.remove('denying');
     card.appendChild(el('div', 'ask-done ' + (ok ? 'ok' : 'no'), (ok ? '✓ ' : '✗ ') + label));
@@ -1178,7 +1182,7 @@
     updateChrome();
   }
 
-  // answered from MasterControlProgram; the extension has already told Claude
+  // answered from MasterControlProgram or in another view; the extension has already told Claude
   function onAskAnswered(s, msg) {
     const card = s.asks.get(msg.toolUseID);
     if (!card) return;
@@ -1551,21 +1555,21 @@
       else setTimeout(modelPop, 0); // after this Enter finishes bubbling, or it would pick an item at once
       return;
     }
+    vscode.postMessage({ type: 'send', id: s.id, text });
+    showSent(s, text);
+  }
+
+  // a turn is on its way to Claude, typed here, in another view or sent from MasterControlProgram
+  function showSent(s, text, at) {
     if (/^\/clear\s*$/.test(text)) {
       clearTranscript(s);
       Stats.reset(s.stats);
       s.todos = [];
     }
-    vscode.postMessage({ type: 'send', id: s.id, text });
-    showSent(s, text);
-  }
-
-  // a turn is on its way to Claude, typed here or sent from MasterControlProgram
-  function showSent(s, text) {
     addYou(s, text);
     s.lastSent = text;
     s.running = true;
-    Stats.begin(s.stats);
+    Stats.begin(s.stats, at);
     statsChanged(s, 'full');
     scrollDown(s, true);
     renderTabs();
@@ -1578,11 +1582,12 @@
     updateChrome();
   }
 
-  function setModel(s, model) {
+  // told: it was changed in another view of the panel
+  function setModel(s, model, told) {
     const from = s.model;
     if (from === model) return;
     s.model = model;
-    vscode.postMessage({ type: 'setModel', id: s.id, model });
+    if (!told) vscode.postMessage({ type: 'setModel', id: s.id, model });
     modelSwitch(s, from, model);
     updateChrome();
   }
@@ -1939,8 +1944,9 @@
 
   // End this socket's process and start a fresh one in its place — either
   // resuming an old chat (resumeId) or going back to the HOME screen.
-  function resetSession(s, resumeId) {
-    vscode.postMessage({ type: 'kill', id: s.id });
+  // told: another view of the panel did it.
+  function resetSession(s, resumeId, told) {
+    if (!told) vscode.postMessage({ type: 'kill', id: s.id, restart: true });
     clearTranscript(s);
     s.asks.clear();
     s.needs = 0;
@@ -1964,7 +1970,7 @@
     s.empty.textContent = '';
     s.empty.appendChild(el('span', 'star', '✦'));
     s.empty.appendChild(document.createTextNode(resumeId ? 'resuming session…' : 'starting claude…'));
-    vscode.postMessage({ type: 'create', id: s.id, resume: resumeId || undefined });
+    if (!told) vscode.postMessage({ type: 'create', id: s.id, slot: s.slot, resume: resumeId || undefined });
     renderTabs();
     updateChrome();
   }
@@ -2335,7 +2341,38 @@
         railsBooted = true;
         setLeftRail(msg.leftRail); // lays the rails out too
         layoutRails();
+        if (msg.sessions && msg.sessions.length) {
+          // a copy of the panel: the sessions there are already. What they have
+          // shown follows; they are drawn once it is all there ('caughtUp')
+          for (const known of msg.sessions) createSession(known.slot, known);
+          if (sessions.some((x) => x.id === msg.active)) activateSession(msg.active);
+          stageEl.style.display = 'none';
+        }
         if (sessions.length === 0) createSession();
+        break;
+      case 'caughtUp':
+        stageEl.style.display = '';
+        for (const x of sessions) x.unread = false;
+        if (active()) scrollDown(active(), true);
+        renderTabs();
+        updateChrome();
+        renderStats();
+        break;
+      case 'opened':
+        if (s) resetSession(s, msg.resume, true);
+        else createSession(msg.slot, { id: msg.id, resume: msg.resume });
+        break;
+      case 'closed':
+        if (s) closeSession(s.id, true);
+        break;
+      case 'mode':
+        if (s) {
+          s.mode = msg.mode;
+          updateChrome();
+        }
+        break;
+      case 'model':
+        if (s) setModel(s, msg.model, true);
         break;
       case 'sdk':
         if (s) handleSdk(s, msg.msg);
@@ -2358,7 +2395,7 @@
         if (s) onAskAnswered(s, msg);
         break;
       case 'sent':
-        if (s) showSent(s, msg.text);
+        if (s) showSent(s, msg.text, msg.at);
         break;
       case 'history':
         if (s) {

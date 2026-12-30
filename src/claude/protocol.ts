@@ -24,13 +24,17 @@ export type LeftRail = 'roadmap' | 'stats';
 
 export type InboundMsg =
   | { type: 'ready' }
-  | { type: 'create'; id: string; resume?: string }
+  /** `slot`: which socket it sits in */
+  | { type: 'create'; id: string; slot?: number; resume?: string }
   | { type: 'send'; id: string; text: string }
-  | { type: 'answer'; id: string; toolUseID: string; result: PermissionResult }
+  | { type: 'answer'; id: string; toolUseID: string; result: PermissionResult; label?: string; ok?: boolean }
   | { type: 'interrupt'; id: string }
   | { type: 'setMode'; id: string; mode: PermissionMode }
   | { type: 'setModel'; id: string; model: string }
-  | { type: 'kill'; id: string }
+  /** `restart`: a `create` for the same socket follows */
+  | { type: 'kill'; id: string; restart?: boolean }
+  /** the session in front, so a copy of the panel opens on the same one */
+  | { type: 'active'; id: string }
   | { type: 'setTheme'; theme: Theme }
   | { type: 'openFile'; path: string }
   | { type: 'dropFile'; id: string; name: string; data: string }
@@ -82,7 +86,18 @@ export type OutboundMsg =
       templates: PromptTemplate[];
       plan: PlanPayload | null;
       pets: Pet[];
+      /** only in a copy of the panel: the sessions there are already */
+      sessions?: { id: string; slot?: number; resume?: string }[];
+      active?: string;
     }
+  /** a copy has been sent everything its sessions have shown so far */
+  | { type: 'caughtUp' }
+  /** done in another view of the panel: a session was started in a socket, or
+      closed, or its mode or model was changed */
+  | { type: 'opened'; id: string; slot?: number; resume?: string }
+  | { type: 'closed'; id: string }
+  | { type: 'mode'; id: string; mode: PermissionMode }
+  | { type: 'model'; id: string; model: string }
   | { type: 'sdk'; id: string; msg: SDKMessage }
   | {
       /** The process is up and answering control requests (sent before any turn). */
@@ -94,10 +109,10 @@ export type OutboundMsg =
     }
   | { type: 'ask'; ask: AskPayload }
   | { type: 'askCancelled'; id: string; toolUseID: string }
-  /** answered from MasterControlProgram: close the card */
+  /** answered from MasterControlProgram, or in another view: close the card */
   | { type: 'askAnswered'; id: string; toolUseID: string; ok: boolean; label: string; mode?: PermissionMode }
-  /** a message sent from MasterControlProgram: show it as if it was typed here */
-  | { type: 'sent'; id: string; text: string }
+  /** a message sent from MasterControlProgram, or in another view: show it as if it was typed here */
+  | { type: 'sent'; id: string; text: string; at?: number }
   | { type: 'resumable'; items: ResumableSession[] }
   | { type: 'dropped'; id: string; path: string }
   | { type: 'history'; id: string; items: HistoryEntry[] }

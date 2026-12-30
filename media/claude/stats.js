@@ -47,8 +47,8 @@
     Object.assign(st, create(), keep);
   }
 
-  function begin(st) {
-    st.live = { start: Date.now(), out: 0, cur: 0, calls: 0, tools: 0 };
+  function begin(st, at) {
+    st.live = { start: at || Date.now(), out: 0, cur: 0, calls: 0, tools: 0 };
   }
 
   function tallyOf(u) {

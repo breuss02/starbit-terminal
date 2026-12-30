@@ -14,7 +14,7 @@ import * as path from 'path';
 
 const RETRY_MS = 3000;
 const MAX_LINE = 8 * 1024 * 1024;
-const MAX_WAITING = 32 * 1024 * 1024; // output it hasn't read yet: start over rather than fill up memory
+const MAX_WAITING = 64 * 1024 * 1024; // output it hasn't read yet: start over rather than fill up memory
 
 export const SOCKET_PATH = path.join(
   os.homedir(),
@@ -49,6 +49,8 @@ export interface LinkHost {
   /** Its terminals, shown on Master Control's desk. onAttach throws like the two above. */
   terminals(): unknown;
   onAttach(view: string, terminal: string): void;
+  /** A copy of the whole panel: its page, and the folder its files are in. */
+  onMirror(view: string): unknown;
   onDetach(view: string): void;
   onInput(view: string, msg: Record<string, unknown>): void;
   onState(connected: boolean): void;
@@ -114,7 +116,7 @@ export class MasterControlLink {
     socket.on('connect', () => {
       if (this.socket !== socket) return;
       this.up = true;
-      this.write({ t: 'hello', v: 2, app: 'StarBit', name: this.host.name() });
+      this.write({ t: 'hello', v: 3, app: 'StarBit', name: this.host.name() });
       for (const a of this.host.asks()) this.ask(a);
       this.host.onState(true);
     });
@@ -163,6 +165,9 @@ export class MasterControlLink {
         break;
       case 'attach':
         this.reply(m.req, () => this.host.onAttach(String(m.view), String(m.id)));
+        break;
+      case 'mirror':
+        this.reply(m.req, () => this.host.onMirror(String(m.view)));
         break;
       case 'detach':
         this.host.onDetach(String(m.view));
