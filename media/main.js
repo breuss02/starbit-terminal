@@ -174,6 +174,8 @@
 
   function createPane(tab) {
     const id = 'p' + ++paneCounter;
+    // its name on Master Control's desk: the tab's number, with a letter for a split
+    const label = tab.label + ['', 'b', 'c'][tab.panes.length];
 
     const paneEl = document.createElement('div');
     paneEl.className = 'pane';
@@ -270,7 +272,7 @@
       });
     });
 
-    vscode.postMessage({ type: 'create', id, cols: term.cols, rows: term.rows });
+    vscode.postMessage({ type: 'create', id, label, cols: term.cols, rows: term.rows });
     return pane;
   }
 
@@ -784,6 +786,10 @@
     switch (msg.type) {
       case 'output':
         pane?.term.write(msg.data);
+        break;
+      case 'size':
+        // it is being typed into on Master Control's desk, or was until now
+        pane?.term.resize(msg.cols, msg.rows);
         break;
       case 'started':
         if (pane) {

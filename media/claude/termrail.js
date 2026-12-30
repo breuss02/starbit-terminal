@@ -132,7 +132,7 @@
 
       setWhere('starting…');
       // plain: no starbit.autoCommand here (it is usually `claude`, and this is the Claude deck)
-      vscode.postMessage({ type: 'create', id: ID, cols: term.cols, rows: term.rows, plain: true });
+      vscode.postMessage({ type: 'create', id: ID, label: 'beside Claude', cols: term.cols, rows: term.rows, plain: true });
     }
 
     function restart() {
@@ -148,6 +148,9 @@
       switch (msg.type) {
         case 'output':
           term.write(msg.data);
+          break;
+        case 'size': // sized for Master Control's desk, or back to ours
+          term.resize(msg.cols, msg.rows);
           break;
         case 'started':
           shell = String(msg.shell || '').split(/[\\/]/).pop();
