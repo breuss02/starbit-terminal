@@ -23,7 +23,11 @@ export class StarBitViewProvider implements vscode.WebviewViewProvider {
   private readonly linkItem: vscode.StatusBarItem;
 
   constructor(private readonly context: vscode.ExtensionContext) {
-    this.terminal = new TerminalDeck(context, (m) => this.post('term', m));
+    this.terminal = new TerminalDeck(
+      context,
+      (m) => this.post('term', m),
+      (view, m) => this.link.view(view, m)
+    );
     this.claude = new ClaudeDeck(
       context,
       (m) => this.post('claude', m),
@@ -37,7 +41,14 @@ export class StarBitViewProvider implements vscode.WebviewViewProvider {
       onAnswer: (id, a) => this.claude.linkAnswer(id, a),
       onSend: (session, text) => this.claude.linkSend(session, text),
       onType: (terminal, text) => this.terminal.linkType(terminal, text),
-      onState: () => this.drawLink()
+      terminals: () => this.terminal.linkTerminals(),
+      onAttach: (view, id) => this.terminal.views.attach(view, id),
+      onDetach: (view) => this.terminal.views.detach(view),
+      onInput: (view, m) => this.terminal.views.fromView(view, m),
+      onState: (connected) => {
+        if (!connected) this.terminal.views.detachAll();
+        this.drawLink();
+      }
     });
     this.linkItem = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right);
     this.linkItem.command = 'starbit.masterControl.toggle';

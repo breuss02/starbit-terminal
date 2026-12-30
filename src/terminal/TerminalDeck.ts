@@ -7,6 +7,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { openFileLink, saveDrop, shellQuote } from '../openFile';
+import { PaneViews } from './PaneViews';
 
 // node-pty is a native module. If it hasn't been rebuilt against VS Code's
 // Electron version, require() throws — catch it so the extension still loads
@@ -24,7 +25,8 @@ type IPty = import('node-pty').IPty;
 
 interface ReadyMsg { type: 'ready'; }
 /** `plain`: skip starbit.autoCommand (the Claude deck's rail — no `claude` inside Claude). */
-interface CreateMsg { type: 'create'; id: string; cols: number; rows: number; plain?: boolean; }
+/** `label`: the pane's name on the tab strip, such as 2 or 2b. */
+interface CreateMsg { type: 'create'; id: string; cols: number; rows: number; plain?: boolean; label?: string; }
 interface DataMsg { type: 'data'; id: string; data: string; }
 interface ResizeMsg { type: 'resize'; id: string; cols: number; rows: number; }
 interface KillMsg { type: 'kill'; id: string; }
@@ -85,18 +87,45 @@ export class TerminalDeck {
   private sessions = new Map<string, IPty>();
   /** shell + last known cwd per pane, for resolving relative paths typed into the plate */
   private meta = new Map<string, { shell: string; cwd: string }>();
+  private labels = new Map<string, string>();
+  /** the same panes shown on MasterControlProgram's desk */
+  public readonly views: PaneViews;
 
   /** the pane last typed into */
   private lastUsed = '';
 
   constructor(
     private readonly context: vscode.ExtensionContext,
-    private readonly post: (message: object) => void
-  ) {}
+    private readonly post: (message: object) => void,
+    toView: (view: string, message: object) => void
+  ) {
+    this.views = new PaneViews({
+      write: (id, data) => {
+        this.lastUsed = id;
+        this.sessions.get(id)?.write(data);
+      },
+      resize: (id, cols, rows) => this.resize(id, cols, rows),
+      toPanel: post,
+      toView
+    });
+  }
+
+  private resize(id: string, cols: number, rows: number): void {
+    try {
+      this.sessions.get(id)?.resize(cols, rows);
+    } catch {
+      /* session may have just exited; ignore */
+    }
+  }
 
   /** The open terminals, for MasterControlProgram. */
   public linkTerminals(): object[] {
-    return Array.from(this.meta, ([terminal, m]) => ({ terminal, started_in: m.cwd, last_used: terminal === this.lastUsed }));
+    return Array.from(this.meta, ([terminal, m]) => ({
+      terminal,
+      label: this.labels.get(terminal) ?? '',
+      started_in: m.cwd,
+      last_used: terminal === this.lastUsed
+    }));
   }
 
   /** Run a command in one of them. The user has said yes to it in MasterControlProgram. */
@@ -136,25 +165,26 @@ export class TerminalDeck {
           .update('commandBits', sanitizeBits(msg.bits), vscode.ConfigurationTarget.Global);
         break;
       case 'create':
+        this.labels.set(msg.id, String(msg.label ?? ''));
         this.spawnSession(msg.id, msg.cols, msg.rows, msg.plain === true);
         break;
       case 'data':
+        if (!this.views.fromPanel(msg.id, msg.data)) break;
         this.lastUsed = msg.id;
         this.sessions.get(msg.id)?.write(msg.data);
         break;
       case 'resize':
-        try {
-          this.sessions.get(msg.id)?.resize(msg.cols, msg.rows);
-        } catch {
-          /* session may have just exited; ignore */
-        }
+        this.views.panelResized(msg.id, msg.cols, msg.rows);
         break;
       case 'kill':
         this.killSession(msg.id);
+        this.views.closed(msg.id);
+        this.labels.delete(msg.id);
         break;
       case 'restart':
         this.killSession(msg.id);
         this.post({ type: 'clear', id: msg.id });
+        this.views.tell(msg.id, { type: 'clear' });
         this.spawnSession(msg.id, msg.cols, msg.rows, msg.plain === true);
         break;
       case 'setTheme':
@@ -234,6 +264,9 @@ export class TerminalDeck {
     for (const id of Array.from(this.sessions.keys())) {
       this.killSession(id);
     }
+    // also the panes whose shell had already ended
+    for (const id of Array.from(this.labels.keys())) this.views.closed(id);
+    this.labels.clear();
   }
 
   private spawnSession(id: string, cols: number, rows: number, plain = false): void {
@@ -272,13 +305,19 @@ export class TerminalDeck {
       this.sessions.set(id, session);
       this.meta.set(id, { shell, cwd });
 
-      session.onData((data) => this.post({ type: 'output', id, data }));
+      this.views.opened(id, cols, rows);
+
+      session.onData((data) => {
+        this.post({ type: 'output', id, data });
+        if (this.sessions.get(id) === session) this.views.output(id, data);
+      });
       session.onExit(({ exitCode }) => {
         // Only report if this session wasn't replaced/killed on purpose.
         if (this.sessions.get(id) === session) {
           this.sessions.delete(id);
           this.meta.delete(id);
           this.post({ type: 'exited', id, code: exitCode });
+          this.views.tell(id, { type: 'exited', code: exitCode });
         }
       });
 

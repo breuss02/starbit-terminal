@@ -14,6 +14,7 @@ import * as path from 'path';
 
 const RETRY_MS = 3000;
 const MAX_LINE = 8 * 1024 * 1024;
+const MAX_WAITING = 32 * 1024 * 1024; // output it hasn't read yet: start over rather than fill up memory
 
 export const SOCKET_PATH = path.join(
   os.homedir(),
@@ -45,6 +46,11 @@ export interface LinkHost {
   /** These two throw a plain-words reason when they can't. */
   onSend(session: string, text: string): void;
   onType(terminal: string, text: string): void;
+  /** Its terminals, shown on Master Control's desk. onAttach throws like the two above. */
+  terminals(): unknown;
+  onAttach(view: string, terminal: string): void;
+  onDetach(view: string): void;
+  onInput(view: string, msg: Record<string, unknown>): void;
   onState(connected: boolean): void;
 }
 
@@ -89,8 +95,15 @@ export class MasterControlLink {
     this.write({ t: 'askDone', id, outcome });
   }
 
+  /** Something for one of the desk's tiles. */
+  view(view: string, msg: object): void {
+    this.write({ t: 'view', view, msg });
+  }
+
   private write(msg: object): void {
-    if (this.up) this.socket?.write(JSON.stringify(msg) + '\n');
+    if (!this.up || !this.socket) return;
+    if (this.socket.writableLength > MAX_WAITING) this.socket.destroy();
+    else this.socket.write(JSON.stringify(msg) + '\n');
   }
 
   private connect(): void {
@@ -101,7 +114,7 @@ export class MasterControlLink {
     socket.on('connect', () => {
       if (this.socket !== socket) return;
       this.up = true;
-      this.write({ t: 'hello', v: 1, app: 'StarBit', name: this.host.name() });
+      this.write({ t: 'hello', v: 2, app: 'StarBit', name: this.host.name() });
       for (const a of this.host.asks()) this.ask(a);
       this.host.onState(true);
     });
@@ -144,6 +157,18 @@ export class MasterControlLink {
         break;
       case 'look':
         this.reply(m.req, () => this.host.look());
+        break;
+      case 'terminals':
+        this.reply(m.req, () => this.host.terminals());
+        break;
+      case 'attach':
+        this.reply(m.req, () => this.host.onAttach(String(m.view), String(m.id)));
+        break;
+      case 'detach':
+        this.host.onDetach(String(m.view));
+        break;
+      case 'input':
+        if (m.msg && typeof m.msg === 'object') this.host.onInput(String(m.view), m.msg as Record<string, unknown>);
         break;
       case 'send':
         this.reply(m.req, () => this.host.onSend(String(m.session), String(m.text)));

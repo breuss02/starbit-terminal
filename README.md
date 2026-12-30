@@ -258,6 +258,9 @@ there too, and your answer is sent as the next message. You can also ask it to
 send a message to a session, or to run a command in a terminal, which it checks
 with you first.
 
+Its desk can show your terminals as well, and you can type in them there. It is the
+same shell, sized for wherever you typed last.
+
 It connects by itself through a socket only your account can open, and nothing
 leaves the Mac. A `claude` you start yourself inside a terminal pane isn't
 connected, only the ✦ deck.
